@@ -2882,8 +2882,11 @@
         return ["engineer", "admin", "system_admin"].includes(window.__sammRole);
       }
       const DELETE_NOTE = "Your role cannot delete at this layer. An administrator can change who may under Authorizations.";
+      // v66: every delete is confirmed by typing the word delete (any capitals), never a long table or file name. The panel names what is being removed instead.
+      const isDeleteWord = (t) => String(t || "").trim().toLowerCase() === "delete";
+      const DeleteName = ({ what, name }) => <div data-testid="delete-name" className="text-white">You are about to remove {what}: <b className="font-mono text-amber-300">{name}</b></div>;
 
-      function DatasetAdvanced({ api, dataset, layer }) {
+      function DatasetAdvanced({ api, dataset, layer, title }) {
         const showNames = layer !== "silver";
         const showRemove = layer === "silver";
         const [open, setOpen] = useState(false);
@@ -2930,7 +2933,7 @@
         const removeNow = async () => {
           setBusy(true); setErr("");
           try {
-            const r = await api({ action: "dataset_remove", dataset, apply: true, confirm: typed.trim() });
+            const r = await api({ action: "dataset_remove", dataset, apply: true, confirm: "delete" });
             setRem(null); window.dispatchEvent(new CustomEvent("samm-titles-changed")); window.dispatchEvent(new CustomEvent("samm-notice", { detail: { kind: "removed", msg: "Removed " + friendlyDs(dataset) + " from Silver and Gold. The uploaded original file was not touched." } })); window.dispatchEvent(new CustomEvent("samm-datasets-changed", { detail: {} }));
           } catch (e) { setErr(e.message || "Could not remove."); } finally { setBusy(false); }
         };
@@ -3007,12 +3010,13 @@
                   <button data-testid="rem-check" disabled={busy} onClick={checkRemove} className={bt}>Check what will be removed</button>
                   {rem && rem.plan && (
                     <div data-testid="rem-plan" className="bg-[#151515] border border-[#2D2D2D] rounded p-2 space-y-1">
+                      <DeleteName what="the Silver table" name={friendlyDs(dataset, title)} />
                       <div className="text-white">This is a {rem.plan.kind}. It will remove:</div>
                       <div>{[["views", "Gold view(s)"], ["personal_views", "personal view(s)"], ["reports", "report(s)"], ["links", "link(s)"], ["drill_downs", "drill-down(s)"], ["access_grants", "analyst access grant(s)"], ["copies", "hidden copy(ies)"], ["history_cards", "history card(s)"]].filter(([k]) => rem.plan[k]).map(([k, l]) => rem.plan[k] + " " + l).join(", ") || "Nothing else is attached."}</div>
                       {(rem.plan.warnings || []).map((w, i) => <div key={i} className="text-amber-200">{w}</div>)}
                       <div className="flex flex-wrap gap-2 items-center pt-1">
-                        <input data-testid="rem-confirm" aria-label="Type the dataset name to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={"Type " + dataset + " to confirm"} className={inp + " w-72"} />
-                        <button data-testid="rem-apply" disabled={busy || typed.trim() !== dataset || !canDeleteAt("silver")} title={canDeleteAt("silver") ? "" : DELETE_NOTE} onClick={removeNow} className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-1 rounded-md disabled:opacity-50">{busy ? "Removing..." : "Remove now"}</button>
+                        <input data-testid="rem-confirm" aria-label="Type delete to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type delete to confirm" className={inp + " w-72"} />
+                        <button data-testid="rem-apply" disabled={busy || !isDeleteWord(typed) || !canDeleteAt("silver")} title={canDeleteAt("silver") ? "" : DELETE_NOTE} onClick={removeNow} className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-1 rounded-md disabled:opacity-50">{busy ? "Removing..." : "Remove now"}</button>
                       </div>
                     </div>
                   )}
@@ -3142,7 +3146,7 @@
         const go = async () => {
           setBusy(true); setErr("");
           try {
-            const r = await api({ action: "bronze_delete", job: job.id, apply: true, confirm: typed.trim() });
+            const r = await api({ action: "bronze_delete", job: job.id, apply: true, confirm: "delete" });
             setDone(r); setOpen(false); setPlan(null);
             window.dispatchEvent(new CustomEvent("samm-titles-changed"));
             const rm = r.removed || {};
@@ -3167,14 +3171,15 @@
                     <div className="text-white">File{plan.files.length === 1 ? "" : "s"}: {plan.files.join(", ")}</div>
                     <div>Tables: {plan.datasets.join(", ") || "none"}</div>
                     <div>Also removes: {L.filter(([k]) => plan[k]).map(([k, l]) => plan[k] + " " + l).join(", ") || "nothing else is attached yet"}</div>
+                    <DeleteName what="the upload" name={job.file} />
                     {plan.copies > 0 && <div className="text-amber-200">Also removes {plan.copies} hidden copy(ies) of the same data.</div>}
                     {(plan.combined_tables || []).length > 0 && <div className="text-amber-200">It is part of {plan.combined_tables.join(", ")}: only its part is taken out and the combined table is rebuilt from what is left.</div>}
                     {plan.database && <div className="text-amber-200">It came from a database: this table stops refreshing on the schedule. Loading it again later starts as a full load.</div>}
                     <div>The original file is kept in a hidden area for {plan.hold_days} days, so you can restore it. After that it is removed for good.</div>
                     {plan.still_running && <div className="text-red-300">This upload is still being processed. Wait until it finishes.</div>}
                     <div className="flex flex-wrap gap-2 items-center pt-1">
-                      <input data-testid="bronze-delete-confirm" aria-label="Type the file name to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={"Type " + job.file + " to confirm"} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-xs text-white w-72" />
-                      <button data-testid="bronze-delete-apply" disabled={busy || plan.still_running || typed.trim() !== job.file || !canDeleteAt("bronze")} title={canDeleteAt("bronze") ? "" : DELETE_NOTE} onClick={go} className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-1 rounded-md disabled:opacity-50">{busy ? "Deleting..." : "Delete everything"}</button>
+                      <input data-testid="bronze-delete-confirm" aria-label="Type delete to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type delete to confirm" className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-xs text-white w-72" />
+                      <button data-testid="bronze-delete-apply" disabled={busy || plan.still_running || !isDeleteWord(typed) || !canDeleteAt("bronze")} title={canDeleteAt("bronze") ? "" : DELETE_NOTE} onClick={go} className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-1 rounded-md disabled:opacity-50">{busy ? "Deleting..." : "Delete everything"}</button>
                     </div>
                   </div>
                 )}
@@ -3469,7 +3474,7 @@
                       {d.made_of && d.made_of.files.length > 0 && (d.kind === "combined" || d.kind === "list") && <div data-testid="silver-made-of" className="text-[11px] text-[#808080]">{d.kind === "list" ? "Built from: " : "Files in it: "}{d.made_of.files.map((x) => x.title).join(", ")}</div>}
                       {openData === d.dataset && <DataViewer api={api} dataset={d.dataset} view={d.view} initial="silver" />}
                       {openMap === d.dataset && <MappingEditor key={d.dataset} dataset={d.dataset} api={api} onAsk={onAsk} onClose={() => setOpenMap(null)} onBuilt={() => load()} />}
-                      {["engineer", "admin", "system_admin"].includes(window.__sammRole) && <DatasetAdvanced api={api} dataset={d.dataset} layer="silver" />}
+                      {["engineer", "admin", "system_admin"].includes(window.__sammRole) && <DatasetAdvanced api={api} dataset={d.dataset} layer="silver" title={d.title} />}
                     </div>
                   ))}
                 </div>
@@ -3489,16 +3494,18 @@
       }
 
       // v32: removes only the Gold view of a table. Silver (the data), the mapping and the rules stay.
-      function GoldRemove({ api, dataset, onDone }) {
+      function GoldRemove({ api, dataset, onDone, title }) {
         const [open, setOpen] = useState(false);
         const [plan, setPlan] = useState(null);
         const [typed, setTyped] = useState("");
         const [busy, setBusy] = useState(false);
         const [err, setErr] = useState("");
-        const check = async () => { setOpen(true); setBusy(true); setErr(""); setTyped(""); try { setPlan((await api({ action: "gold_remove", dataset })).plan); } catch (e) { setErr(e.message || "Could not check."); } finally { setBusy(false); } };
+        // v66 running theme: only one remove panel is open in the list at a time.
+        useEffect(() => { const h = (e) => { if (e.detail !== dataset) { setOpen(false); setTyped(""); } }; window.addEventListener("samm-gold-remove-open", h); return () => window.removeEventListener("samm-gold-remove-open", h); }, [dataset]);
+        const check = async () => { window.dispatchEvent(new CustomEvent("samm-gold-remove-open", { detail: dataset })); setOpen(true); setBusy(true); setErr(""); setTyped(""); try { setPlan((await api({ action: "gold_remove", dataset })).plan); } catch (e) { setErr(e.message || "Could not check."); } finally { setBusy(false); } };
         const go = async () => {
           setBusy(true); setErr("");
-          try { await api({ action: "gold_remove", dataset, apply: true, confirm: typed.trim() }); setOpen(false); setPlan(null); window.dispatchEvent(new CustomEvent("samm-titles-changed")); window.dispatchEvent(new CustomEvent("samm-notice", { detail: { kind: "removed", msg: "Removed the Gold view of " + friendlyDs(dataset) + ". The Silver table is untouched." } })); window.dispatchEvent(new CustomEvent("samm-datasets-changed", { detail: {} })); if (onDone) onDone(); }
+          try { await api({ action: "gold_remove", dataset, apply: true, confirm: "delete" }); setOpen(false); setPlan(null); window.dispatchEvent(new CustomEvent("samm-titles-changed")); window.dispatchEvent(new CustomEvent("samm-notice", { detail: { kind: "removed", msg: "Removed the Gold view of " + friendlyDs(dataset) + ". The Silver table is untouched." } })); window.dispatchEvent(new CustomEvent("samm-datasets-changed", { detail: {} })); if (onDone) onDone(); }
           catch (e) { setErr(e.message || "Could not remove."); } finally { setBusy(false); }
         };
         const bt = "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1 rounded-md disabled:opacity-50";
@@ -3507,12 +3514,13 @@
             <button data-testid="gold-remove" onClick={() => (open ? setOpen(false) : check())} className="underline text-xs font-mono text-amber-400 hover:text-amber-300">{open ? "Cancel" : "Remove Gold view"}</button>
             {open && (
               <div className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1B1B1B] space-y-2 text-xs text-[#C0C0C0]">
+                <DeleteName what="the Gold view" name={friendlyDs(dataset, title)} />
                 <div>Removes only the Gold view. The Silver table, its mapping and its rules stay, so you can build the Gold view again at any time.</div>
                 {plan && <div data-testid="gold-remove-plan" className="text-white">Also removes what is built on it: {[["reports", "report(s)"], ["links", "link(s)"], ["drill_downs", "drill-down(s)"], ["access_grants", "analyst access grant(s)"], ["linked_views", "linked view(s)"], ["personal_views", "personal view(s)"]].filter(([k]) => plan[k]).map(([k, l]) => plan[k] + " " + l).join(", ") || "nothing else"}.</div>}
                 {plan && (
                   <div className="flex flex-wrap gap-2 items-center">
-                    <input data-testid="gold-remove-confirm" aria-label="Type the table name to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={"Type " + dataset + " to confirm"} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-xs text-white w-72" />
-                    <button data-testid="gold-remove-apply" disabled={busy || typed.trim() !== dataset || !canDeleteAt("gold")} title={canDeleteAt("gold") ? "" : DELETE_NOTE} onClick={go} className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-1 rounded-md disabled:opacity-50">{busy ? "Removing..." : "Remove Gold view"}</button>
+                    <input data-testid="gold-remove-confirm" aria-label="Type delete to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type delete to confirm" className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-xs text-white w-72" />
+                    <button data-testid="gold-remove-apply" disabled={busy || !isDeleteWord(typed) || !canDeleteAt("gold")} title={canDeleteAt("gold") ? "" : DELETE_NOTE} onClick={go} className="bg-red-700 hover:bg-red-600 text-white font-bold px-3 py-1 rounded-md disabled:opacity-50">{busy ? "Removing..." : "Remove Gold view"}</button>
                   </div>
                 )}
                 {err && <div data-testid="gold-remove-error" className="text-red-300">{err}</div>}
@@ -3582,7 +3590,7 @@
                   </div>
                 )}
                 <DatasetTools api={api} dataset={d.dataset} view={d.view} onAsk={onAsk} layer="gold" />
-                {["engineer", "admin", "system_admin"].includes(window.__sammRole) && <GoldRemove api={api} dataset={d.dataset} onDone={() => load()} />}
+                {["engineer", "admin", "system_admin"].includes(window.__sammRole) && <GoldRemove api={api} dataset={d.dataset} title={d.title || d.view} onDone={() => load()} />}
                 {open === d.dataset && <MappingEditor key={d.dataset} dataset={d.dataset} api={api} onAsk={onAsk} onClose={() => setOpen(null)} onBuilt={() => load()} />}
               </div>
             ))}
@@ -6253,7 +6261,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v65</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v66</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
