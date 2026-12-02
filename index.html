@@ -2282,7 +2282,7 @@
       const COMPARE_OPS = ["<=", "<", ">=", ">", "=", "<>"];
       const WHEN_OPS = ["=", "<>", "<", "<=", ">", ">="];       // v38: if-then rules
       const ARITH_OPS = ["+", "-", "*", "/"];
-      function MappingEditor({ dataset, jobId, api, onBuilt, onClose, onAsk, extraRules }) {
+      function MappingEditor({ dataset, jobId, api, onBuilt, onClose, onAsk, extraRules, layout, sub: subProp, onSub, onDirty, panels }) {
         const [pm, setPm] = useState(null);
         const [err, setErr] = useState(null);
         const [edits, setEdits] = useState({});
@@ -2294,6 +2294,13 @@
         const [quality, setQuality] = useState(null);
         const [nr, setNr] = useState({ kind: "range", column: "", column2: "", name: "", min: "", max: "", values: "", fmt: "dd/MM/yyyy", decimal: ".", op: "<=", require: false, wop: "=", wval: "", then: "not_null", top: ">", tval: "0", tvals: "", rtab: "", rcol: "" });
         const seq = useRef(0);
+        // v65: in the guided flow the editor shows one small card at a time (mapping, data rules, business rules, calculated fields, approve)
+        const [subState, setSubState] = useState("map");
+        const sub = subProp || subState, setSub = onSub || setSubState;
+        const [mapPage, setMapPage] = useState(0);
+        const [onlyReview, setOnlyReview] = useState(false);
+        const initial = useRef("");
+        useEffect(() => { if (layout !== "steps") return; const k = { data: "clean_text", business: "range", calc: "derive" }[sub]; if (k) setNr((p) => ({ ...p, kind: k })); }, [sub, layout]);
 
         useEffect(() => {
           let live = true;
@@ -2303,6 +2310,7 @@
               if (!live) return;
               const e = {};
               r.rows.forEach((x) => { e[x.name] = (x.status === "auto" || x.status === "saved" || x.status === "duplicate") ? (x.target || "") : ""; });
+              initial.current = JSON.stringify([e, r.rules || [], !!r.hide_failed]);
               setPm(r); setEdits(e); setRules(r.rules || []); setHide(!!r.hide_failed);
               setNr((p) => ({ ...p, column: (r.rows.find((x) => x.status !== "skip") || {}).name || "" }));
             } catch (x) { if (live) setErr(x); }
@@ -2316,8 +2324,10 @@
           if (!pm || !extraRules || extraRules.length <= gotExtra.current) return;
           const fresh = extraRules.slice(gotExtra.current); gotExtra.current = extraRules.length;
           setRules((p) => [...p, ...fresh.map((r) => ({ ...r, id: "u" + (++seq.current) + Date.now().toString(36).slice(-4) }))]);
-          setTab("rules");
+          if (layout === "steps") setSub("calc"); else setTab("rules");
         }, [extraRules ? extraRules.length : 0, !!pm]);
+        // tells the guided flow when there are changes that are not approved yet
+        useEffect(() => { if (!pm || !onDirty) return; onDirty(!built && JSON.stringify([edits, rules, hide]) !== initial.current); }, [edits, rules, hide, built, !!pm]);
         if (!pm) return <div className="text-xs text-[#A0A0A0] p-3" data-testid="editor-loading">{err ? <ErrBox err={err} /> : "Reading the dataset..."}</div>;
         const cols = pm.rows.filter((r) => r.status !== "skip").map((r) => r.name);
         const canTech = pm.can_edit, canBiz = pm.can_edit_business;
@@ -2368,6 +2378,234 @@
         const inp = "bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60";
         const tabBtn = (k, t) => <button onClick={() => setTab(k)} data-testid={"tab-" + k} className={"px-3 py-1.5 text-xs rounded-t-md border-b-2 " + (tab === k ? "border-amber-500 text-white" : "border-transparent text-[#808080] hover:text-white")}>{t}</button>;
         const active = rules.filter((r) => r.status === "active").length;
+        const ruleRow = (r, i) => {
+                    const dis = ruleLocked(r) || !!built;
+                    return (
+                      <div key={r.id} data-testid="rule-row" className="flex flex-wrap items-center gap-2 text-xs bg-[#151515] border border-[#2D2D2D] rounded-md p-2">
+                        <span className={"px-2 py-0.5 rounded text-[10px] font-mono " + (r.cls === "technical" ? "bg-blue-900 text-blue-200" : "bg-purple-900 text-purple-200")}>{r.cls}</span>
+                        <span className="font-mono text-white">{r.kind === "constant" ? "(new field)" : r.column}</span>
+                        <span className="text-[#A0A0A0]">{label(r)}</span>
+                        {r.kind === "range" && (<>
+                          <input aria-label={"Minimum for " + r.id} type="number" disabled={dis} value={r.params.min == null ? "" : r.params.min} onChange={(e) => setParam(i, "min", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-20"} placeholder="min" />
+                          <input aria-label={"Maximum for " + r.id} type="number" disabled={dis} value={r.params.max == null ? "" : r.params.max} onChange={(e) => setParam(i, "max", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-20"} placeholder="max" />
+                        </>)}
+                        {r.kind === "allowed" && <input aria-label={"Allowed values for " + r.id} disabled={dis} value={Array.isArray(r.params.values) ? r.params.values.join(", ") : (r.params.values || "")} onChange={(e) => setParam(i, "values", e.target.value)} className={inp + " w-56"} />}
+                        {r.kind === "to_date" && <select aria-label={"Date format for " + r.id} disabled={dis} value={r.params.fmt} onChange={(e) => setParam(i, "fmt", e.target.value)} className={inp}>{DATE_FORMATS.map((f) => <option key={f}>{f}</option>)}</select>}
+                        {r.kind === "to_number" && <select aria-label={"Decimal mark for " + r.id} disabled={dis} value={r.params.decimal || "."} onChange={(e) => setParam(i, "decimal", e.target.value)} className={inp}><option value=".">decimal point</option><option value=",">decimal comma</option></select>}
+                        {r.kind === "compare" && (<>
+                          <select aria-label={"Comparison for " + r.id} disabled={dis} value={r.params.op} onChange={(e) => setParam(i, "op", e.target.value)} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select>
+                          <select aria-label={"Other field for " + r.id} disabled={dis} value={r.column2} onChange={(e) => setRule(i, { column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>
+                        </>)}
+                        {r.kind === "derive" && (<>
+                          <select aria-label={"Operation for " + r.id} disabled={dis} value={r.params.op} onChange={(e) => setParam(i, "op", e.target.value)} className={inp}>{ARITH_OPS.map((o) => <option key={o}>{o}</option>)}</select>
+                          {!r.column2 && (r.params || {}).const != null
+                            ? <input aria-label={"Number for " + r.id} type="number" disabled={dis} value={r.params.const} onChange={(e) => setParam(i, "const", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-24"} />
+                            : <select aria-label={"Second field for " + r.id} disabled={dis} value={r.column2} onChange={(e) => setRule(i, { column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>}
+                          <input aria-label={"New column name for " + r.id} disabled={dis} value={r.name || ""} onChange={(e) => setRule(i, { name: e.target.value })} className={inp + " w-32"} placeholder="new column" />
+                        </>)}
+                        {r.kind === "constant" && (<>
+                          <input aria-label={"New field name for " + r.id} disabled={dis} value={r.name || ""} onChange={(e) => setRule(i, { name: e.target.value })} className={inp + " w-32"} placeholder="new field" />
+                          <span className="text-[#808080]">=</span>
+                          <input aria-label={"Value for " + r.id} disabled={dis} value={(r.params || {}).value == null ? "" : r.params.value} onChange={(e) => setParam(i, "value", e.target.value)} className={inp + " w-32"} placeholder="value" />
+                        </>)}
+                        {r.kind === "unique" && <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0]"><input type="checkbox" aria-label={"Never empty for " + r.id} disabled={dis} checked={!!(r.params || {}).require} onChange={(e) => setParam(i, "require", e.target.checked)} />never empty (a key)</label>}
+                        {r.kind === "if_then" && (<>
+                          <select aria-label={"When comparison for " + r.id} disabled={dis} value={r.params.when_op} onChange={(e) => setParam(i, "when_op", e.target.value)} className={inp}>{WHEN_OPS.map((o) => <option key={o}>{o}</option>)}</select>
+                          <input aria-label={"When value for " + r.id} disabled={dis} value={r.params.when_value == null ? "" : r.params.when_value} onChange={(e) => setParam(i, "when_value", e.target.value)} className={inp + " w-24"} placeholder="value" />
+                          <span className="text-[#808080]">then</span>
+                          <select aria-label={"Then field for " + r.id} disabled={dis} value={r.column2} onChange={(e) => setRule(i, { column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>
+                          <select aria-label={"Then rule for " + r.id} disabled={dis} value={r.params.then} onChange={(e) => setParam(i, "then", e.target.value)} className={inp}><option value="not_null">must not be empty</option><option value="compare">must compare with a number</option><option value="allowed">must be one of</option></select>
+                          {r.params.then === "compare" && (<><select aria-label={"Then comparison for " + r.id} disabled={dis} value={r.params.then_op} onChange={(e) => setParam(i, "then_op", e.target.value)} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select><input aria-label={"Then number for " + r.id} type="number" disabled={dis} value={r.params.then_value == null ? "" : r.params.then_value} onChange={(e) => setParam(i, "then_value", e.target.value)} className={inp + " w-20"} /></>)}
+                          {r.params.then === "allowed" && <input aria-label={"Then values for " + r.id} disabled={dis} value={Array.isArray(r.params.then_values) ? r.params.then_values.join(", ") : (r.params.then_values || "")} onChange={(e) => setParam(i, "then_values", e.target.value)} className={inp + " w-40"} />}
+                        </>)}
+                        {r.kind === "no_match" && (<>
+                          <select aria-label={"Look in table for " + r.id} disabled={dis} value={r.params.ref_dataset} onChange={(e) => setRule(i, { params: { ref_dataset: e.target.value, ref_column: ((pm.ref_tables || {})[e.target.value] || [])[0] || "" } })} className={inp}>{Object.keys(pm.ref_tables || {}).map((t2) => <option key={t2} value={t2}>{t2.replace(/^silver_/, "").replace(/_/g, " ")}</option>)}</select>
+                          <select aria-label={"Look in column for " + r.id} disabled={dis} value={r.params.ref_column} onChange={(e) => setParam(i, "ref_column", e.target.value)} className={inp}>{((pm.ref_tables || {})[r.params.ref_dataset] || []).map((c) => <option key={c}>{c}</option>)}</select>
+                        </>)}
+                        <select aria-label={"Status for " + r.id} disabled={dis} value={r.status} onChange={(e) => setRule(i, { status: e.target.value })} className={inp + " ml-auto"}>
+                          <option value="active">active</option><option value="suggested">suggested</option><option value="off">off</option>
+                        </select>
+                        {!dis && <button aria-label={"Remove " + r.id} onClick={() => setRules((p) => p.filter((_, n) => n !== i))} className="text-[#808080] hover:text-red-300">✕</button>}
+                        {r.note && <div className="basis-full text-[10px] text-[#707070]">{r.note}{r.confidence ? " (" + Math.round(r.confidence * 100) + "% sure)" : ""}</div>}
+                      </div>
+                    );
+        };
+        const addUi = (kinds, suggest) => (
+                !locked && (
+                  <div className="border border-[#2D2D2D] rounded-md p-3 space-y-2">
+                    <div className="text-[11px] text-[#A0A0A0] flex flex-wrap gap-3">Add a rule<span data-testid="rule-count" className={rules.length >= (pm.max_rules || 60) ? "text-amber-300" : "text-[#808080]"}>{rules.length} of {pm.max_rules || 60} rules{rules.length >= (pm.max_rules || 60) ? " - the limit is reached, remove one to add another" : ""}</span></div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <select aria-label="New rule type" value={nr.kind} onChange={(e) => setNr({ ...nr, kind: e.target.value })} className={inp}>{kinds.map((k) => <option key={k} value={k}>{pm.rule_kinds[k].help}</option>)}</select>
+                      {nr.kind !== "constant" && <select aria-label="New rule field" value={nr.column} onChange={(e) => setNr({ ...nr, column: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>}
+                      {nr.kind === "constant" && (<><input aria-label="New field name" value={nr.name} onChange={(e) => setNr({ ...nr, name: e.target.value })} className={inp + " w-32"} placeholder="new field" /><span className="text-[#808080]">=</span><input aria-label="New field value" value={nr.values} onChange={(e) => setNr({ ...nr, values: e.target.value })} className={inp + " w-32"} placeholder="value" /></>)}
+                      {nr.kind === "range" && (<><input aria-label="New rule minimum" type="number" value={nr.min} onChange={(e) => setNr({ ...nr, min: e.target.value })} className={inp + " w-20"} placeholder="min" /><input aria-label="New rule maximum" type="number" value={nr.max} onChange={(e) => setNr({ ...nr, max: e.target.value })} className={inp + " w-20"} placeholder="max" /></>)}
+                      {nr.kind === "allowed" && <input aria-label="New rule values" value={nr.values} onChange={(e) => setNr({ ...nr, values: e.target.value })} className={inp + " w-48"} placeholder="a, b, c" />}
+                      {nr.kind === "to_date" && <select aria-label="New rule date format" value={nr.fmt} onChange={(e) => setNr({ ...nr, fmt: e.target.value })} className={inp}>{DATE_FORMATS.map((f) => <option key={f}>{f}</option>)}</select>}
+                      {nr.kind === "compare" && (<><select aria-label="New rule comparison" value={nr.op} onChange={(e) => setNr({ ...nr, op: e.target.value })} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select><select aria-label="New rule other field" value={nr.column2} onChange={(e) => setNr({ ...nr, column2: e.target.value })} className={inp}><option value="">(choose)</option>{cols.map((c) => <option key={c}>{c}</option>)}</select></>)}
+                      {nr.kind === "derive" && (<><select aria-label="New rule operation" value={ARITH_OPS.includes(nr.op) ? nr.op : "-"} onChange={(e) => setNr({ ...nr, op: e.target.value })} className={inp}>{ARITH_OPS.map((o) => <option key={o}>{o}</option>)}</select><select aria-label="New rule second field" value={nr.column2} onChange={(e) => setNr({ ...nr, column2: e.target.value })} className={inp}><option value="">(choose)</option>{cols.map((c) => <option key={c}>{c}</option>)}</select><input aria-label="New rule column name" value={nr.name} onChange={(e) => setNr({ ...nr, name: e.target.value })} className={inp + " w-32"} placeholder="new column" /></>)}
+                      {nr.kind === "unique" && <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0]"><input type="checkbox" aria-label="New rule never empty" checked={!!nr.require} onChange={(e) => setNr({ ...nr, require: e.target.checked })} />never empty (a key)</label>}
+                      {nr.kind === "if_then" && (<>
+                        <select aria-label="New rule when comparison" value={nr.wop} onChange={(e) => setNr({ ...nr, wop: e.target.value })} className={inp}>{WHEN_OPS.map((o) => <option key={o}>{o}</option>)}</select>
+                        <input aria-label="New rule when value" value={nr.wval} onChange={(e) => setNr({ ...nr, wval: e.target.value })} className={inp + " w-24"} placeholder="value" />
+                        <span className="text-[#808080]">then</span>
+                        <select aria-label="New rule then field" value={nr.column2} onChange={(e) => setNr({ ...nr, column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>
+                        <select aria-label="New rule then rule" value={nr.then} onChange={(e) => setNr({ ...nr, then: e.target.value })} className={inp}><option value="not_null">must not be empty</option><option value="compare">must compare with a number</option><option value="allowed">must be one of</option></select>
+                        {nr.then === "compare" && (<><select aria-label="New rule then comparison" value={nr.top} onChange={(e) => setNr({ ...nr, top: e.target.value })} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select><input aria-label="New rule then number" type="number" value={nr.tval} onChange={(e) => setNr({ ...nr, tval: e.target.value })} className={inp + " w-20"} /></>)}
+                        {nr.then === "allowed" && <input aria-label="New rule then values" value={nr.tvals} onChange={(e) => setNr({ ...nr, tvals: e.target.value })} className={inp + " w-40"} placeholder="a, b, c" />}
+                      </>)}
+                      {nr.kind === "no_match" && (Object.keys(pm.ref_tables || {}).length === 0
+                        ? <span className="text-[#808080]">No other table has a Gold view yet to look in.</span>
+                        : (<>
+                          <select aria-label="New rule look in table" value={nr.rtab || Object.keys(pm.ref_tables)[0]} onChange={(e) => setNr({ ...nr, rtab: e.target.value, rcol: "" })} className={inp}>{Object.keys(pm.ref_tables).map((t2) => <option key={t2} value={t2}>{t2.replace(/^silver_/, "").replace(/_/g, " ")}</option>)}</select>
+                          <select aria-label="New rule look in column" value={nr.rcol || (pm.ref_tables[nr.rtab || Object.keys(pm.ref_tables)[0]] || [])[0] || ""} onChange={(e) => setNr({ ...nr, rcol: e.target.value })} className={inp}>{(pm.ref_tables[nr.rtab || Object.keys(pm.ref_tables)[0]] || []).map((c) => <option key={c}>{c}</option>)}</select>
+                        </>))}
+                      <button data-testid="add-rule" onClick={addRule} disabled={rules.length >= (pm.max_rules || 60)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-1 rounded-md disabled:opacity-50">Add</button>
+                      {suggest && <button data-testid="add-suggested" onClick={addSuggested} className="text-amber-400 hover:text-amber-300 underline">Add SAMM's suggestions I don't have yet</button>}
+                    </div>
+                  </div>
+                )
+        );
+
+        if (layout === "steps") {
+          const CALC = ["derive", "constant"];
+          const clsOf = (r) => r.cls || (pm.rule_kinds[r.kind] || {}).cls || "business";
+          const idxd = rules.map((r, i) => [r, i]);
+          const dataRules = idxd.filter(([r]) => !CALC.includes(r.kind) && clsOf(r) === "technical");
+          const bizRules = idxd.filter(([r]) => !CALC.includes(r.kind) && clsOf(r) !== "technical");
+          const calcRules = idxd.filter(([r]) => CALC.includes(r.kind));
+          const kindsOf = (cls) => Object.keys(pm.rule_kinds).filter((k) => !CALC.includes(k) && pm.rule_kinds[k].cls === cls);
+          const needLook = pm.rows.filter((r) => r.status === "review").length;
+          const renamed = pm.rows.filter((r) => r.status !== "skip" && (edits[r.name] || "").trim() && (edits[r.name] || "").trim() !== r.name).length;
+          const SUBS = [["map", "Field mapping", needLook ? needLook + " to check" : null], ["data", "Data rules", dataRules.length], ["business", "Business rules", bizRules.length], ["calc", "Calculated fields", calcRules.length], ["approve", "Review & approve", null]];
+          const PAGE = 8;
+          const mapRows = pm.rows.filter((r) => !onlyReview || r.status === "review");
+          const pages = Math.max(1, Math.ceil(mapRows.length / PAGE));
+          const pg = Math.min(mapPage, pages - 1);
+          const shown = mapRows.slice(pg * PAGE, pg * PAGE + PAGE);
+          const list = (items, none) => (
+            <div className="space-y-2">
+              {items.length === 0 && <div data-testid="rules-none" className="text-xs text-[#808080]">{none}</div>}
+              {items.map(([r, i]) => ruleRow(r, i))}
+            </div>
+          );
+          return (
+            <div className="border border-[#2D2D2D] rounded-xl p-4 space-y-3 bg-[#1B1B1B]" data-testid="mapping-editor" data-layout="steps">
+              <div className="text-[11px] text-[#808080]">{pm.view_exists ? "Existing Gold view " + pm.view : "New Gold view " + pm.view} · about {pm.estimated_rows} rows · {pm.rows.length} fields</div>
+              {locked && <div data-testid="editor-locked" className="text-xs text-amber-300 bg-[#241E10] border border-amber-800 rounded p-2">You can look at this view but not change it. Only its owner ({pm.owner}) or an administrator can.</div>}
+              <div data-testid="sub-steps" className="flex flex-wrap gap-1.5">
+                {SUBS.map(([id, label, n], k) => (
+                  <button key={id} type="button" data-testid={"sub-" + id} aria-current={sub === id ? "step" : undefined} onClick={() => setSub(id)}
+                    className={"px-3 py-1.5 rounded-lg border text-xs " + (sub === id ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#2D2D2D] text-[#A0A0A0] hover:text-white")}>
+                    {(k + 1) + ". " + label}{n !== null && n !== 0 ? " (" + n + ")" : ""}
+                  </button>
+                ))}
+              </div>
+              <div className="rounded-lg border border-[#2D2D2D] bg-[#161616] p-3 space-y-3">
+                {sub === "map" && (
+                  <div data-testid="sub-card-map" className="space-y-2">
+                    {panels && panels.map}
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#A0A0A0]">
+                      <label className="flex items-center gap-1"><input type="checkbox" data-testid="map-only-review" checked={onlyReview} onChange={(e) => { setOnlyReview(e.target.checked); setMapPage(0); }} /> Show only the fields that need a look ({needLook})</label>
+                      <span className="flex-1" />
+                      {pages > 1 && (<span data-testid="map-pager" className="flex items-center gap-2">
+                        <button type="button" data-testid="map-page-prev" disabled={pg === 0} onClick={() => setMapPage(pg - 1)} className="px-2 border border-[#3D3D3D] rounded disabled:opacity-40">‹</button>
+                        <span>{pg * PAGE + 1}–{Math.min(mapRows.length, pg * PAGE + PAGE)} of {mapRows.length}</span>
+                        <button type="button" data-testid="map-page-next" disabled={pg >= pages - 1} onClick={() => setMapPage(pg + 1)} className="px-2 border border-[#3D3D3D] rounded disabled:opacity-40">›</button>
+                      </span>)}
+                    </div>
+                    {shown.length === 0 && <div className="text-xs text-[#808080]">Every field has been matched. Nothing needs a look.</div>}
+                    {shown.map((r) => (
+                      <div key={r.name} data-testid="map-row" className="grid gap-2 sm:grid-cols-2 items-start border-t border-[#2A2A2A] pt-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs"><span className="font-mono text-white break-all">{r.name}</span>{badge(r.status)}
+                            {r.pii && <span data-testid={"pii-" + r.name} title={"Possible personal data: " + r.pii.join(", ") + ". Consider restricting this column in Governance."} className="text-[10px] border border-red-500/60 text-red-300 rounded px-1">personal data?</span>}</div>
+                          <div className="text-[10px] text-[#808080] truncate" title={r.samples.join(", ")}>{r.kind} · {r.fill_pct}% filled{r.samples.length ? " · e.g. " + r.samples.slice(0, 3).join(", ") : ""}</div>
+                        </div>
+                        <div className="min-w-0">
+                          {r.status === "skip" ? <span className="text-xs text-[#606060]">skipped</span> : r.status === "duplicate" ? (
+                            <label className="flex items-center gap-2 text-[11px] text-[#C0C0C0]" title={r.reason}>
+                              <input type="checkbox" aria-label={"Hide " + r.name} disabled={locked || !!built} checked={edits[r.name] === "-"} onChange={(e) => setEdits({ ...edits, [r.name]: e.target.checked ? "-" : "" })} />
+                              hide (same as {r.duplicate_of})
+                            </label>
+                          ) : (
+                            <div>
+                              <input list={"ed-targets-" + dataset} aria-label={"Maps to for " + r.name} value={edits[r.name] || ""} disabled={locked || !!built} placeholder={r.name + " (keep)"}
+                                onChange={(e) => setEdits({ ...edits, [r.name]: e.target.value })} className={inp + " w-full"} />
+                              {r.status === "review" && r.target && !locked && !built && (edits[r.name] || "") !== r.target && (
+                                <button type="button" data-testid={"use-" + r.name} onClick={() => setEdits({ ...edits, [r.name]: r.target })} className="block mt-1 text-[10px] text-amber-400 hover:text-amber-300 underline">use suggestion "{r.target}"?</button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                    <datalist id={"ed-targets-" + dataset}>{pm.targets.map((t) => <option key={t} value={t} />)}</datalist>
+                    <p className="text-[11px] text-[#707070]">Leave "Maps to" empty to keep the field's own name. Names must be lowercase letters, digits and underscores.</p>
+                    {pm.previous_mapping && !locked && (
+                      <button type="button" data-testid="restore-mapping" onClick={() => { const e = { ...edits }; Object.keys(e).forEach((k) => { if (k in pm.previous_mapping) e[k] = pm.previous_mapping[k] || ""; }); setEdits(e); }} className="text-[11px] text-[#A0A0A0] hover:text-white underline">Load the previous mapping into the list</button>
+                    )}
+                  </div>
+                )}
+                {sub === "data" && (
+                  <div data-testid="sub-card-data" className="space-y-3">
+                    <p className="text-[11px] text-[#A0A0A0]">Data rules change how a field is read: trim spaces, read text as a number, read text as a date. They are applied when the Gold view is built.</p>
+                    {list(dataRules, "No data rules yet.")}
+                    {addUi(kindsOf("technical"), true)}
+                  </div>
+                )}
+                {sub === "business" && (
+                  <div data-testid="sub-card-business" className="space-y-3">
+                    <p className="text-[11px] text-[#A0A0A0]">Business rules flag rows that look wrong in a <span className="font-mono">dq_flags</span> column. Nothing is deleted. Only rules you set to active are applied.</p>
+                    {list(bizRules, "No business rules yet.")}
+                    {addUi(kindsOf("business"), true)}
+                    <label className="flex items-center gap-2 text-xs text-[#C0C0C0]">
+                      <input type="checkbox" aria-label="Hide rows that break a rule" disabled={locked || !!built} checked={hide} onChange={(e) => setHide(e.target.checked)} />
+                      Hide rows that break an active business rule from the Gold view (otherwise they are only flagged)
+                    </label>
+                  </div>
+                )}
+                {sub === "calc" && (
+                  <div data-testid="sub-card-calc" className="space-y-3">
+                    {panels && panels.calc}
+                    <div className="text-xs font-semibold text-white">Calculated and fixed fields in this table</div>
+                    {list(calcRules, "None yet. Add one above.")}
+                  </div>
+                )}
+                {sub === "approve" && (
+                  <div data-testid="sub-card-approve" className="space-y-3">
+                    <div className="text-xs text-[#C0C0C0]" data-testid="approve-summary">
+                      Ready to build: <b className="text-white">{renamed}</b> field{renamed === 1 ? "" : "s"} renamed, <b className="text-white">{dataRules.filter(([r]) => r.status === "active").length}</b> data rule{dataRules.filter(([r]) => r.status === "active").length === 1 ? "" : "s"}, <b className="text-white">{bizRules.filter(([r]) => r.status === "active").length}</b> business rule{bizRules.filter(([r]) => r.status === "active").length === 1 ? "" : "s"}, <b className="text-white">{calcRules.length}</b> calculated or fixed field{calcRules.length === 1 ? "" : "s"}.
+                    </div>
+                    <ErrBox err={err} />
+                    {built ? (
+                      <div className="space-y-2" data-testid="editor-built">
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <span className="text-green-300">✓ Built <span className="font-mono">{built.view}</span> ({built.rows == null ? "?" : built.rows} rows, {built.mapped} fields renamed{built.hidden ? ", " + built.hidden + " hidden" : ""})</span>
+                          <button type="button" onClick={() => { setBuilt(null); setQuality(null); }} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-1.5 rounded-lg" data-testid="edit-again">Edit again</button>
+                          {built.flags && <button type="button" onClick={runQuality} disabled={busy} data-testid="run-quality" className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-1.5 rounded-lg disabled:opacity-50">Run quality check</button>}
+                          <button type="button" onClick={() => onAsk(built.view)} className="bg-amber-600 hover:bg-amber-500 text-white font-bold px-3 py-1.5 rounded-lg">Ask about this dataset</button>
+                        </div>
+                        {quality && (
+                          <div data-testid="quality-result" className="text-xs bg-[#151515] border border-[#2D2D2D] rounded-md p-3 space-y-1">
+                            <div className="text-white">{quality.quality.flagged} of {quality.quality.total} rows break at least one rule.</div>
+                            {quality.quality.by_rule.map((r) => <div key={r.id} className="text-[#A0A0A0]">{r.rule}: <b className="text-white">{r.broken_rows}</b></div>)}
+                            {quality.note && <div className="text-[#808080]">{quality.note}</div>}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <button type="button" onClick={build} disabled={busy || locked} data-testid="editor-build" className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm px-4 py-2 rounded-lg">
+                        {busy ? "Building Gold view..." : pm.view_exists ? "Approve changes & rebuild Gold view" : "Approve mapping & rules, build Gold view"}
+                      </button>
+                    )}
+                    {panels && panels.views}
+                  </div>
+                )}
+              </div>
+              {sub !== "approve" && <ErrBox err={err} />}
+            </div>
+          );
+        }
 
         return (
           <div className="border border-amber-800 rounded-lg p-4 space-y-3 bg-[#1D1D1D]" data-testid="mapping-editor">
@@ -2428,92 +2666,9 @@
                 <p className="text-[11px] text-[#707070]">Technical rules change how a field is read. Business rules flag rows that look wrong in a <span className="font-mono">dq_flags</span> column; nothing is deleted. Only rules marked <b>active</b> are applied. Bronze and Silver are never changed.</p>
                 <div className="space-y-2">
                   {rules.length === 0 && <div className="text-xs text-[#808080]">No rules yet.</div>}
-                  {rules.map((r, i) => {
-                    const dis = ruleLocked(r) || !!built;
-                    return (
-                      <div key={r.id} data-testid="rule-row" className="flex flex-wrap items-center gap-2 text-xs bg-[#151515] border border-[#2D2D2D] rounded-md p-2">
-                        <span className={"px-2 py-0.5 rounded text-[10px] font-mono " + (r.cls === "technical" ? "bg-blue-900 text-blue-200" : "bg-purple-900 text-purple-200")}>{r.cls}</span>
-                        <span className="font-mono text-white">{r.kind === "constant" ? "(new field)" : r.column}</span>
-                        <span className="text-[#A0A0A0]">{label(r)}</span>
-                        {r.kind === "range" && (<>
-                          <input aria-label={"Minimum for " + r.id} type="number" disabled={dis} value={r.params.min == null ? "" : r.params.min} onChange={(e) => setParam(i, "min", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-20"} placeholder="min" />
-                          <input aria-label={"Maximum for " + r.id} type="number" disabled={dis} value={r.params.max == null ? "" : r.params.max} onChange={(e) => setParam(i, "max", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-20"} placeholder="max" />
-                        </>)}
-                        {r.kind === "allowed" && <input aria-label={"Allowed values for " + r.id} disabled={dis} value={Array.isArray(r.params.values) ? r.params.values.join(", ") : (r.params.values || "")} onChange={(e) => setParam(i, "values", e.target.value)} className={inp + " w-56"} />}
-                        {r.kind === "to_date" && <select aria-label={"Date format for " + r.id} disabled={dis} value={r.params.fmt} onChange={(e) => setParam(i, "fmt", e.target.value)} className={inp}>{DATE_FORMATS.map((f) => <option key={f}>{f}</option>)}</select>}
-                        {r.kind === "to_number" && <select aria-label={"Decimal mark for " + r.id} disabled={dis} value={r.params.decimal || "."} onChange={(e) => setParam(i, "decimal", e.target.value)} className={inp}><option value=".">decimal point</option><option value=",">decimal comma</option></select>}
-                        {r.kind === "compare" && (<>
-                          <select aria-label={"Comparison for " + r.id} disabled={dis} value={r.params.op} onChange={(e) => setParam(i, "op", e.target.value)} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select>
-                          <select aria-label={"Other field for " + r.id} disabled={dis} value={r.column2} onChange={(e) => setRule(i, { column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>
-                        </>)}
-                        {r.kind === "derive" && (<>
-                          <select aria-label={"Operation for " + r.id} disabled={dis} value={r.params.op} onChange={(e) => setParam(i, "op", e.target.value)} className={inp}>{ARITH_OPS.map((o) => <option key={o}>{o}</option>)}</select>
-                          {!r.column2 && (r.params || {}).const != null
-                            ? <input aria-label={"Number for " + r.id} type="number" disabled={dis} value={r.params.const} onChange={(e) => setParam(i, "const", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-24"} />
-                            : <select aria-label={"Second field for " + r.id} disabled={dis} value={r.column2} onChange={(e) => setRule(i, { column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>}
-                          <input aria-label={"New column name for " + r.id} disabled={dis} value={r.name || ""} onChange={(e) => setRule(i, { name: e.target.value })} className={inp + " w-32"} placeholder="new column" />
-                        </>)}
-                        {r.kind === "constant" && (<>
-                          <input aria-label={"New field name for " + r.id} disabled={dis} value={r.name || ""} onChange={(e) => setRule(i, { name: e.target.value })} className={inp + " w-32"} placeholder="new field" />
-                          <span className="text-[#808080]">=</span>
-                          <input aria-label={"Value for " + r.id} disabled={dis} value={(r.params || {}).value == null ? "" : r.params.value} onChange={(e) => setParam(i, "value", e.target.value)} className={inp + " w-32"} placeholder="value" />
-                        </>)}
-                        {r.kind === "unique" && <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0]"><input type="checkbox" aria-label={"Never empty for " + r.id} disabled={dis} checked={!!(r.params || {}).require} onChange={(e) => setParam(i, "require", e.target.checked)} />never empty (a key)</label>}
-                        {r.kind === "if_then" && (<>
-                          <select aria-label={"When comparison for " + r.id} disabled={dis} value={r.params.when_op} onChange={(e) => setParam(i, "when_op", e.target.value)} className={inp}>{WHEN_OPS.map((o) => <option key={o}>{o}</option>)}</select>
-                          <input aria-label={"When value for " + r.id} disabled={dis} value={r.params.when_value == null ? "" : r.params.when_value} onChange={(e) => setParam(i, "when_value", e.target.value)} className={inp + " w-24"} placeholder="value" />
-                          <span className="text-[#808080]">then</span>
-                          <select aria-label={"Then field for " + r.id} disabled={dis} value={r.column2} onChange={(e) => setRule(i, { column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>
-                          <select aria-label={"Then rule for " + r.id} disabled={dis} value={r.params.then} onChange={(e) => setParam(i, "then", e.target.value)} className={inp}><option value="not_null">must not be empty</option><option value="compare">must compare with a number</option><option value="allowed">must be one of</option></select>
-                          {r.params.then === "compare" && (<><select aria-label={"Then comparison for " + r.id} disabled={dis} value={r.params.then_op} onChange={(e) => setParam(i, "then_op", e.target.value)} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select><input aria-label={"Then number for " + r.id} type="number" disabled={dis} value={r.params.then_value == null ? "" : r.params.then_value} onChange={(e) => setParam(i, "then_value", e.target.value)} className={inp + " w-20"} /></>)}
-                          {r.params.then === "allowed" && <input aria-label={"Then values for " + r.id} disabled={dis} value={Array.isArray(r.params.then_values) ? r.params.then_values.join(", ") : (r.params.then_values || "")} onChange={(e) => setParam(i, "then_values", e.target.value)} className={inp + " w-40"} />}
-                        </>)}
-                        {r.kind === "no_match" && (<>
-                          <select aria-label={"Look in table for " + r.id} disabled={dis} value={r.params.ref_dataset} onChange={(e) => setRule(i, { params: { ref_dataset: e.target.value, ref_column: ((pm.ref_tables || {})[e.target.value] || [])[0] || "" } })} className={inp}>{Object.keys(pm.ref_tables || {}).map((t2) => <option key={t2} value={t2}>{t2.replace(/^silver_/, "").replace(/_/g, " ")}</option>)}</select>
-                          <select aria-label={"Look in column for " + r.id} disabled={dis} value={r.params.ref_column} onChange={(e) => setParam(i, "ref_column", e.target.value)} className={inp}>{((pm.ref_tables || {})[r.params.ref_dataset] || []).map((c) => <option key={c}>{c}</option>)}</select>
-                        </>)}
-                        <select aria-label={"Status for " + r.id} disabled={dis} value={r.status} onChange={(e) => setRule(i, { status: e.target.value })} className={inp + " ml-auto"}>
-                          <option value="active">active</option><option value="suggested">suggested</option><option value="off">off</option>
-                        </select>
-                        {!dis && <button aria-label={"Remove " + r.id} onClick={() => setRules((p) => p.filter((_, n) => n !== i))} className="text-[#808080] hover:text-red-300">✕</button>}
-                        {r.note && <div className="basis-full text-[10px] text-[#707070]">{r.note}{r.confidence ? " (" + Math.round(r.confidence * 100) + "% sure)" : ""}</div>}
-                      </div>
-                    );
-                  })}
+                  {rules.map((r, i) => ruleRow(r, i))}
                 </div>
-                {!locked && (
-                  <div className="border border-[#2D2D2D] rounded-md p-3 space-y-2">
-                    <div className="text-[11px] text-[#A0A0A0] flex flex-wrap gap-3">Add a rule<span data-testid="rule-count" className={rules.length >= (pm.max_rules || 60) ? "text-amber-300" : "text-[#808080]"}>{rules.length} of {pm.max_rules || 60} rules{rules.length >= (pm.max_rules || 60) ? " - the limit is reached, remove one to add another" : ""}</span></div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <select aria-label="New rule type" value={nr.kind} onChange={(e) => setNr({ ...nr, kind: e.target.value })} className={inp}>{Object.keys(pm.rule_kinds).map((k) => <option key={k} value={k}>{pm.rule_kinds[k].help}</option>)}</select>
-                      {nr.kind !== "constant" && <select aria-label="New rule field" value={nr.column} onChange={(e) => setNr({ ...nr, column: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>}
-                      {nr.kind === "constant" && (<><input aria-label="New field name" value={nr.name} onChange={(e) => setNr({ ...nr, name: e.target.value })} className={inp + " w-32"} placeholder="new field" /><span className="text-[#808080]">=</span><input aria-label="New field value" value={nr.values} onChange={(e) => setNr({ ...nr, values: e.target.value })} className={inp + " w-32"} placeholder="value" /></>)}
-                      {nr.kind === "range" && (<><input aria-label="New rule minimum" type="number" value={nr.min} onChange={(e) => setNr({ ...nr, min: e.target.value })} className={inp + " w-20"} placeholder="min" /><input aria-label="New rule maximum" type="number" value={nr.max} onChange={(e) => setNr({ ...nr, max: e.target.value })} className={inp + " w-20"} placeholder="max" /></>)}
-                      {nr.kind === "allowed" && <input aria-label="New rule values" value={nr.values} onChange={(e) => setNr({ ...nr, values: e.target.value })} className={inp + " w-48"} placeholder="a, b, c" />}
-                      {nr.kind === "to_date" && <select aria-label="New rule date format" value={nr.fmt} onChange={(e) => setNr({ ...nr, fmt: e.target.value })} className={inp}>{DATE_FORMATS.map((f) => <option key={f}>{f}</option>)}</select>}
-                      {nr.kind === "compare" && (<><select aria-label="New rule comparison" value={nr.op} onChange={(e) => setNr({ ...nr, op: e.target.value })} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select><select aria-label="New rule other field" value={nr.column2} onChange={(e) => setNr({ ...nr, column2: e.target.value })} className={inp}><option value="">(choose)</option>{cols.map((c) => <option key={c}>{c}</option>)}</select></>)}
-                      {nr.kind === "derive" && (<><select aria-label="New rule operation" value={ARITH_OPS.includes(nr.op) ? nr.op : "-"} onChange={(e) => setNr({ ...nr, op: e.target.value })} className={inp}>{ARITH_OPS.map((o) => <option key={o}>{o}</option>)}</select><select aria-label="New rule second field" value={nr.column2} onChange={(e) => setNr({ ...nr, column2: e.target.value })} className={inp}><option value="">(choose)</option>{cols.map((c) => <option key={c}>{c}</option>)}</select><input aria-label="New rule column name" value={nr.name} onChange={(e) => setNr({ ...nr, name: e.target.value })} className={inp + " w-32"} placeholder="new column" /></>)}
-                      {nr.kind === "unique" && <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0]"><input type="checkbox" aria-label="New rule never empty" checked={!!nr.require} onChange={(e) => setNr({ ...nr, require: e.target.checked })} />never empty (a key)</label>}
-                      {nr.kind === "if_then" && (<>
-                        <select aria-label="New rule when comparison" value={nr.wop} onChange={(e) => setNr({ ...nr, wop: e.target.value })} className={inp}>{WHEN_OPS.map((o) => <option key={o}>{o}</option>)}</select>
-                        <input aria-label="New rule when value" value={nr.wval} onChange={(e) => setNr({ ...nr, wval: e.target.value })} className={inp + " w-24"} placeholder="value" />
-                        <span className="text-[#808080]">then</span>
-                        <select aria-label="New rule then field" value={nr.column2} onChange={(e) => setNr({ ...nr, column2: e.target.value })} className={inp}>{cols.map((c) => <option key={c}>{c}</option>)}</select>
-                        <select aria-label="New rule then rule" value={nr.then} onChange={(e) => setNr({ ...nr, then: e.target.value })} className={inp}><option value="not_null">must not be empty</option><option value="compare">must compare with a number</option><option value="allowed">must be one of</option></select>
-                        {nr.then === "compare" && (<><select aria-label="New rule then comparison" value={nr.top} onChange={(e) => setNr({ ...nr, top: e.target.value })} className={inp}>{COMPARE_OPS.map((o) => <option key={o}>{o}</option>)}</select><input aria-label="New rule then number" type="number" value={nr.tval} onChange={(e) => setNr({ ...nr, tval: e.target.value })} className={inp + " w-20"} /></>)}
-                        {nr.then === "allowed" && <input aria-label="New rule then values" value={nr.tvals} onChange={(e) => setNr({ ...nr, tvals: e.target.value })} className={inp + " w-40"} placeholder="a, b, c" />}
-                      </>)}
-                      {nr.kind === "no_match" && (Object.keys(pm.ref_tables || {}).length === 0
-                        ? <span className="text-[#808080]">No other table has a Gold view yet to look in.</span>
-                        : (<>
-                          <select aria-label="New rule look in table" value={nr.rtab || Object.keys(pm.ref_tables)[0]} onChange={(e) => setNr({ ...nr, rtab: e.target.value, rcol: "" })} className={inp}>{Object.keys(pm.ref_tables).map((t2) => <option key={t2} value={t2}>{t2.replace(/^silver_/, "").replace(/_/g, " ")}</option>)}</select>
-                          <select aria-label="New rule look in column" value={nr.rcol || (pm.ref_tables[nr.rtab || Object.keys(pm.ref_tables)[0]] || [])[0] || ""} onChange={(e) => setNr({ ...nr, rcol: e.target.value })} className={inp}>{(pm.ref_tables[nr.rtab || Object.keys(pm.ref_tables)[0]] || []).map((c) => <option key={c}>{c}</option>)}</select>
-                        </>))}
-                      <button data-testid="add-rule" onClick={addRule} disabled={rules.length >= (pm.max_rules || 60)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-1 rounded-md disabled:opacity-50">Add</button>
-                      <button data-testid="add-suggested" onClick={addSuggested} className="text-amber-400 hover:text-amber-300 underline">Add SAMM's suggestions I don't have yet</button>
-                    </div>
-                  </div>
-                )}
+                {addUi(Object.keys(pm.rule_kinds), true)}
                 <label className="flex items-center gap-2 text-xs text-[#C0C0C0]">
                   <input type="checkbox" aria-label="Hide rows that break a rule" disabled={locked || !!built} checked={hide} onChange={(e) => setHide(e.target.checked)} />
                   Hide rows that break an active business rule from the Gold view (otherwise they are only flagged)
@@ -3558,7 +3713,7 @@
         );
       }
 
-      function LinksPanel({ api, role, tableLabel }) {
+      function LinksPanel({ api, role, tableLabel, focus }) {
         const [open, setOpen] = useState(false);
         const [busy, setBusy] = useState("");
         const [err, setErr] = useState(null);
@@ -3573,8 +3728,9 @@
         const [mnote, setMnote] = useState("");
         const [scope, setScope] = useState(null);       // v37: which tables take part in automatic linking
         const [showBad, setShowBad] = useState(false);
-        const [sec, setSec] = useState({ tables: true, link: true, review: true, fit: false, lists: false, drill: true, wrong: false, manual: false });
-        const tog = (k) => setSec((o) => ({ ...o, [k]: !o[k] }));
+        const [sec, setSec] = useState(focus ? { tables: false, link: false, review: true, fit: false, lists: false, drill: false, wrong: false, manual: false } : { tables: true, link: true, review: true, fit: false, lists: false, drill: true, wrong: false, manual: false });
+        // v65 running theme: in the review step the five review cards open one at a time, so the page never grows into a long scroll. The earlier table and link cards stay shut unless asked for.
+        const tog = (k) => setSec((o) => (!focus || !["review", "fit", "lists", "drill", "wrong"].includes(k)) ? { ...o, [k]: !o[k] } : { ...o, review: false, fit: false, lists: false, drill: false, wrong: false, [k]: !o[k] });
         const [det, setDet] = useState({});
         const [man, setMan] = useState({ a: "", ac: "", b: "", bc: "", busy: false, note: "" });
         const loadScope = async () => { try { const r = await api({ action: "links_scope_get" }); setScope(r && Array.isArray(r.tables) ? { ...r, selected: Array.isArray(r.selected) ? r.selected : [] } : null); } catch (e) { setErr(e); } };
@@ -3691,6 +3847,7 @@
                   const nLists = model ? model.combine.length + model.dimensions.length + model.duplicates.length + (model.combined || []).filter((c) => c.undo).length : 0;
                   return (
                     <>
+                      <div className="space-y-3" data-testid="links-early">
                       <Section id="tables" title="1. Choose the tables to link" summary={scope ? ticked.length + " of " + scope.tables.length + " ticked" : ""} open={sec.tables} onToggle={() => tog("tables")}>
                   <div data-testid="scope-box" className="text-xs space-y-2">
                   <div className="text-[#A0A0A0]">Tick the tables that belong together. New tables start unticked. Links you have already approved keep working if you untick a table.</div>
@@ -3762,6 +3919,7 @@
                 </div>
                   </Section>
                 </Section>
+                      </div>
                 <Section id="review" title="3. Review the links" summary={nOpen > 0 ? nOpen + " waiting for you" : "all reviewed"} open={sec.review} onToggle={() => tog("review")}>
                   {(() => { const w = data.candidates.filter((c) => c.stats && c.status !== "approved" && (c.stats.match || 0) < 0.01).length; return w > 0 ? <button data-testid="weak-toggle" onClick={() => setShowWeak(!showWeak)} className="underline text-[11px] text-[#A0A0A0] hover:text-amber-300 text-left">{showWeak ? "Hide" : "Show"} {w} unlikely link{w === 1 ? "" : "s"} (no values in common)</button> : null; })()}
                 {(() => {
@@ -3954,7 +4112,8 @@
             {err && <div data-testid="myviews-error" className="text-xs text-red-300">{err.message || String(err)}</div>}
             {msg && <div data-testid="myviews-msg" className="text-xs text-[#8ef4b2]">{msg}</div>}
             {data && ds.length === 0 && <div data-testid="myviews-nodata" className="text-xs text-amber-300">No dataset has a Gold view yet. Approve a mapping first.</div>}
-            {ds.length > 0 && (
+            <CardTabs id="access" cards={[
+            ds.length > 0 && { id: "queue", title: "Review queue", node: (
               <div className="rounded-2xl border border-[#2c385d] bg-[#1c2748] p-5 space-y-3">
                 <h3 className="text-sm font-bold text-white">Review queue: rows that break a rule</h3>
                 <p className="text-xs text-[#b8c2d6]">Flagged rows stay in the data. {isEng ? "You decide whether they are held out of Gold totals." : "A Data Engineer decides whether they are held out of Gold totals."}</p>
@@ -3980,9 +4139,8 @@
                   );
                 })}
               </div>
-            )}
-
-            {isEng && grants && (
+            ) },
+            isEng && grants && { id: "grants", title: "Who can build", node: (
               <div data-testid="grants" className="rounded-2xl border border-[#2c385d] bg-[#1c2748] p-5 space-y-3">
                 <h3 className="text-sm font-bold text-white">Who can build from which dataset</h3>
                 <p className="text-xs text-[#b8c2d6]">Analysts see only datasets you tick here, and only datasets that already have their main Gold view.</p>
@@ -4005,7 +4163,8 @@
                   <button data-testid="grant-add" disabled={!newAnalyst.includes("@") || grants.datasets.length === 0} onClick={async () => { await setGrant(newAnalyst.trim(), [grants.datasets[0].dataset]); setNewAnalyst(""); }} className={bt}>Add analyst (first dataset)</button>
                 </div>
               </div>
-            )}
+            ) },
+            ]} />
           </div>
         );
       }
@@ -4422,6 +4581,35 @@
         );
       }
 
+      // v65: the running theme. A tab with several cards shows one card at a time, with a small row of numbered chips and Back / Next, so nothing scrolls on forever.
+      function CardTabs({ id, cards, start }) {
+        const list = (cards || []).filter(Boolean);
+        const [i, setI] = useState(start || 0);
+        if (list.length === 0) return null;
+        const at = Math.min(i, list.length - 1), cur = list[at];
+        if (list.length === 1) return <div data-testid={id + "-cards"}>{cur.node}</div>;
+        const btn = "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg disabled:opacity-40";
+        return (
+          <div data-testid={id + "-cards"} className="space-y-3">
+            <div role="tablist" className="flex flex-wrap items-center gap-2">
+              {list.map((c, k) => (
+                <button key={c.id} type="button" role="tab" aria-selected={k === at} data-testid={id + "-card-" + c.id} onClick={() => setI(k)}
+                  className={"px-3 py-1.5 rounded-lg text-xs font-semibold border transition " + (k === at ? "border-amber-500 bg-amber-500/10 text-amber-300" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600 hover:text-white")}>
+                  <span className="mr-1 text-[#808080]">{k + 1}</span>{c.title}
+                </button>
+              ))}
+              <span data-testid={id + "-count"} className="ml-auto text-[11px] text-[#808080]">Card {at + 1} of {list.length}</span>
+            </div>
+            <div key={cur.id} data-testid={id + "-current"}>{cur.node}</div>
+            <div className="flex items-center gap-3">
+              {at > 0 && <button type="button" data-testid={id + "-back"} onClick={() => setI(at - 1)} className={btn}>← Back: {list[at - 1].title}</button>}
+              <span className="flex-1" />
+              {at < list.length - 1 && <button type="button" data-testid={id + "-next"} onClick={() => setI(at + 1)} className="bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs px-4 py-1.5 rounded-lg">Next: {list[at + 1].title} →</button>}
+            </div>
+          </div>
+        );
+      }
+
       function WizBar({ back, backLabel, next, nextLabel, nextOff, hint, testid, alt }) {
         return (
           <div data-testid={testid || "wiz-bar"} className="flex flex-wrap items-center gap-3 pt-1">
@@ -4467,7 +4655,7 @@
       }
 
       // Step 4, one table: how much SAMM matched by itself, calculations and views it suggests, your own fields, then the mapping editor.
-      function MapCard({ api, d, open, onToggle, onAsk, onBuilt }) {
+      function MapCard({ api, d, visible, sub, onSub, onDirty, onAsk, onBuilt }) {
         const [sug, setSug] = useState(null);
         const [err, setErr] = useState(null);
         const [extra, setExtra] = useState([]);
@@ -4475,7 +4663,7 @@
         const [f, setF] = useState({ kind: "calc", name: "", a: "", op: "*", b: "", num: "", useNum: false, value: "" });
         const [built, setBuilt] = useState(0);
         const load = async () => { try { setSug(await api({ action: "calc_suggest", dataset: d.ds })); setErr(null); } catch (e) { setErr(e); } };
-        useEffect(() => { if (open && !sug && !err) load(); }, [open]);
+        useEffect(() => { if (visible && !sug && !err) load(); }, [visible]);
         const title = (d.view && titleOf(d.view)) || friendlyDs(d.ds);
         const cols = sug ? (sug.columns || []) : [];
         const numCols = cols.filter((c) => c.kind === "double").length >= 2 ? cols.filter((c) => c.kind === "double") : cols;
@@ -4501,25 +4689,14 @@
         const inp = "bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-amber-500";
         const m = sug && sug.mapping;
         const ready = d.state === "done" || d.state === "review";
-        return (
-          <div data-testid="map-card" className="border border-[#2D2D2D] rounded-xl bg-[#1B1B1B]">
-            <button type="button" data-testid="map-card-head" aria-expanded={open} onClick={onToggle} className="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left">
-              <span className="text-sm font-semibold text-white">{title}</span>
-              <span className="text-[11px] font-mono text-[#808080]">{d.ds}</span>
-              <span className="flex-1" />
-              {m && <span data-testid="map-summary-chip" className="text-[10px] font-mono px-2 py-0.5 rounded bg-green-900 text-green-200">{m.matched} of {m.fields} matched</span>}
-              {built > 0 && <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-900 text-blue-200">Gold view updated</span>}
-              <span aria-hidden="true" className="text-[#808080]">{open ? "▾" : "▸"}</span>
-            </button>
-            {open && (
-              <div className="px-4 pb-4 space-y-4">
-                {!ready && <div data-testid="map-notready" className="text-xs text-amber-200 bg-[#241E10] border border-amber-800 rounded p-2">SAMM is still bringing this table in. Answer anything it asks in Connections, then come back here.</div>}
-                <ErrBox err={err} />
-                {ready && !sug && !err && <div className="text-xs text-[#A0A0A0]">SAMM is reading the table...</div>}
-                {ready && sug && (<>
-                  <div data-testid="map-auto" className="text-xs text-[#C0C0C0]">
+        const loading = <div className="text-xs text-[#A0A0A0]">SAMM is reading the table...</div>;
+        const panels = {
+          map: sug ? (
+                <div data-testid="map-auto" className="text-xs text-[#C0C0C0]">
                     SAMM matched <b className="text-white">{m.matched}</b> of {m.fields} fields to your standard names on its own{m.review ? "; " + m.review + " need a look" : ""}{m.own_name ? "; " + m.own_name + " keep their own name" : ""}{m.hidden ? "; " + m.hidden + " copies are hidden" : ""}. Check the table below, add what you need, then press Approve.
                   </div>
+          ) : loading,
+          calc: sug ? (<>
                   {note && <div data-testid="map-note" className="text-xs text-green-300">{note}</div>}
                   <div className="space-y-2">
                     <div className="text-xs font-semibold text-white">Suggested calculations</div>
@@ -4555,6 +4732,8 @@
                     </div>
                     {(sug.added || []).length > 0 && <div className="text-[11px] text-[#808080]">Already in the Gold view: {(sug.added || []).map((a) => a.text).join("; ")}.</div>}
                   </div>
+          </>) : loading,
+          views: sug ? (
                   <div className="space-y-1">
                     <div className="text-xs font-semibold text-white">Suggested views</div>
                     {sug.views.length === 0 && <div className="text-[11px] text-[#808080]">No view to suggest yet.</div>}
@@ -4565,31 +4744,76 @@
                       </div>
                     ))}
                   </div>
-                </>)}
-                {ready && (
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-white">Field mapping and rules</div>
-                    <MappingEditor key={d.ds} dataset={d.ds} jobId={d.state === "review" ? d.jobId : null} api={api} extraRules={extra}
-                      onAsk={(v) => onAsk(v)} onBuilt={(j) => { setExtra([]); setBuilt((n) => n + 1); setNote(""); load(); onBuilt(j); }} />
-                  </div>
-                )}
-              </div>
+          ) : null,
+        };
+        return (
+          <div data-testid="map-card" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-semibold text-white">{title}</span>
+              <span className="text-[11px] font-mono text-[#808080]">{d.ds}</span>
+              <span className="flex-1" />
+              {m && <span data-testid="map-summary-chip" className="text-[10px] font-mono px-2 py-0.5 rounded bg-green-900 text-green-200">{m.matched} of {m.fields} matched</span>}
+              {built > 0 && <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-900 text-blue-200">Gold view updated</span>}
+            </div>
+            {!ready && <div data-testid="map-notready" className="text-xs text-amber-200 bg-[#241E10] border border-amber-800 rounded p-2">SAMM is still bringing this table in. Answer anything it asks in Connections, then come back here.</div>}
+            <ErrBox err={err} />
+            {ready && !err && (
+              <MappingEditor key={d.ds} layout="steps" sub={sub} onSub={onSub} onDirty={onDirty} dataset={d.ds} jobId={d.state === "review" ? d.jobId : null} api={api} extraRules={extra} panels={panels}
+                onAsk={(v) => onAsk(v)} onBuilt={(j) => { setExtra([]); setBuilt((n) => n + 1); setNote(""); load(); onBuilt(j); }} />
             )}
           </div>
         );
       }
 
       function WizMap({ api, datasets, onAsk, onBuilt, onBack, onNext, nextLabel }) {
-        const [open, setOpen] = useState(datasets.length ? datasets[0].ds : "");
+        const SUBS = [["map", "Field mapping"], ["data", "Data rules"], ["business", "Business rules"], ["calc", "Calculated fields"], ["approve", "Review & approve"]];
+        const [idx, setIdx] = useState(0);
+        const [sub, setSub] = useState("map");
+        const [seen, setSeen] = useState(() => new Set([0]));       // tables you have visited stay open behind the scenes, so nothing you typed is lost
+        const [dirty, setDirty] = useState({});
+        const [done, setDone] = useState({});
+        const [confirm, setConfirm] = useState(false);
+        const n = datasets.length;
+        const at = Math.min(idx, Math.max(0, n - 1));
+        const name = (d) => (d.view && titleOf(d.view)) || friendlyDs(d.ds);
+        const goTable = (k, s2) => { setIdx(k); setSub(s2 || "map"); setSeen((p) => new Set([...p, k])); setConfirm(false); };
+        const si = SUBS.findIndex((x) => x[0] === sub);
+        const dirtyNames = datasets.filter((d) => dirty[d.ds]).map(name);
+        const leave = () => { if (dirtyNames.length && !confirm) { setConfirm(true); return; } onNext(); };
+        const next = () => { if (si < SUBS.length - 1) { setSub(SUBS[si + 1][0]); return; } if (at < n - 1) { goTable(at + 1); return; } leave(); };
+        const back = () => { if (si > 0) setSub(SUBS[si - 1][0]); else if (at > 0) goTable(at - 1, "approve"); else onBack(); };
+        const nextLabel2 = si < SUBS.length - 1 ? "Next: " + SUBS[si + 1][1] : at < n - 1 ? "Next table: " + name(datasets[at + 1]) : (nextLabel || "Next");
+        const backLabel2 = si > 0 ? "Back: " + SUBS[si - 1][1] : at > 0 ? "Back to the previous table" : "Back to the links";
         return (
           <div data-testid="wiz-map" className="space-y-3">
-            <div className="rounded-xl border border-[#2D2D2D] p-4 space-y-1">
-              <div className="text-sm font-semibold text-white">Mapping &amp; calculations</div>
-              <p className="text-xs text-[#A0A0A0]">SAMM has already matched each table's fields to your standard names. Open a table to check the match, add the calculated fields SAMM suggests (or your own), and see the views worth building. One table is open at a time.</p>
+            <div className="rounded-xl border border-[#2D2D2D] p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="text-sm font-semibold text-white">Mapping &amp; calculations</div>
+                <span className="flex-1" />
+                <button type="button" data-testid="map-skip" onClick={leave} className="text-[11px] text-[#A0A0A0] hover:text-white underline">Skip to Move to reporting</button>
+              </div>
+              <p className="text-xs text-[#A0A0A0]">SAMM has already matched each table's fields to your standard names. For each table, go through five small cards with Next: check the mapping, add data rules and business rules, add calculated fields, then approve to build the Gold view.</p>
+              {n > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button type="button" data-testid="map-prev-table" disabled={at === 0} onClick={() => goTable(at - 1)} className="px-2 py-1 border border-[#3D3D3D] rounded disabled:opacity-40">‹</button>
+                  <select data-testid="map-table" aria-label="Table" value={at} onChange={(e) => goTable(Number(e.target.value))} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white text-xs max-w-full">
+                    {datasets.map((d, k) => <option key={d.ds} value={k}>{(k + 1) + ". " + name(d) + (done[d.ds] ? " ✓ built" : "") + (dirty[d.ds] ? " ● not approved" : "")}</option>)}
+                  </select>
+                  <button type="button" data-testid="map-next-table" disabled={at >= n - 1} onClick={() => goTable(at + 1)} className="px-2 py-1 border border-[#3D3D3D] rounded disabled:opacity-40">›</button>
+                  <span data-testid="map-table-count" className="text-[#808080]">Table {at + 1} of {n}</span>
+                </div>
+              )}
             </div>
-            {datasets.length === 0 && <div className="text-xs text-amber-200">There are no tables to map yet. Go back and bring some in.</div>}
-            {datasets.map((d) => <MapCard key={d.ds} api={api} d={d} open={open === d.ds} onToggle={() => setOpen(open === d.ds ? "" : d.ds)} onAsk={onAsk} onBuilt={onBuilt} />)}
-            <WizBar back={onBack} backLabel="Back to the links" next={onNext} nextLabel={nextLabel || "Finish"} hint="When you have approved the tables you want, press Next." />
+            {n === 0 && <div className="text-xs text-amber-200">There are no tables to map yet. Go back and bring some in.</div>}
+            {datasets.map((d, k) => seen.has(k) ? (
+              <div key={d.ds} className={k === at ? "" : "hidden"}>
+                <MapCard api={api} d={d} visible={k === at} sub={sub} onSub={setSub} onAsk={onAsk}
+                  onDirty={(v) => setDirty((p) => (!!p[d.ds] === v ? p : { ...p, [d.ds]: v }))}
+                  onBuilt={(j) => { setDone((p) => ({ ...p, [d.ds]: true })); onBuilt(j); }} />
+              </div>
+            ) : null)}
+            <WizBar back={back} backLabel={backLabel2} next={next} nextLabel={nextLabel2}
+              hint={confirm && dirtyNames.length ? "These tables have changes you have not approved and they will be lost: " + dirtyNames.join(", ") + ". Press Next again to leave anyway." : n ? "Table " + (at + 1) + " of " + n + " · card " + (si + 1) + " of " + SUBS.length : ""} />
           </div>
         );
       }
@@ -4646,7 +4870,7 @@
               <div className="text-sm font-semibold text-white">Review the links</div>
               <p className="text-xs text-[#A0A0A0]">Check the links SAMM made. Approve the ones that are right, undo the ones that are not, and set up the drill-downs. When you are happy, press Next.</p>
             </div>
-            <LinksPanel api={api} role={role} />
+            <LinksPanel api={api} role={role} focus />
             <WizBar back={onBack} backLabel="Back to linking" next={onNext} nextLabel="Next: mapping & calculations" hint="Happy with the links? Go on to the field mapping and calculations." />
           </div>
         );
@@ -5263,7 +5487,7 @@
               : <LinksPanel key={acting} api={api} role={session.identity ? session.identity.role : ""} />)}
             {tab === "describe" && <VibeData key={acting} api={api} />}
             {tab === "access" && <AccessReview key={acting} api={api} role={session.identity ? session.identity.role : ""} />}
-            {tab === "tools" && (<><TeachPanel api={api} /><SelfTestPanel api={api} /></>)}
+            {tab === "tools" && <CardTabs id="tools" cards={[{ id: "teach", title: "Teach SAMM", node: <TeachPanel api={api} /> }, { id: "selftest", title: "Self-test", node: <SelfTestPanel api={api} /> }]} />}
 
           </div>
         );
@@ -6029,7 +6253,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v64</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v65</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
