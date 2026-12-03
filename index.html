@@ -4630,8 +4630,8 @@
       }
 
       // Step 3: this client's tables are ticked for linking and SAMM links the ones that belong together on its own.
-      function WizLink({ api, role, datasets, onBack, onNext, backLabel }) {
-        const [st, setSt] = useState({ busy: true, prog: "", text: "", err: null, tick: 0 });
+      function WizLink({ api, role, datasets, need, onBuilt, onBack, onNext, backLabel }) {
+        const [st, setSt] = useState({ busy: true, prog: "", text: "", err: null, tick: 0, made: [], skipped: [] });
         const key = datasets.join("|");
         useEffect(() => {
           let live = true;
@@ -4640,10 +4640,20 @@
             try {
               let cur = [];
               try { const sc = await api({ action: "links_scope_get" }); cur = sc && Array.isArray(sc.selected) ? sc.selected : []; } catch (_) { /* start from this onboarding's tables */ }
-              await api({ action: "links_scope_set", datasets: Array.from(new Set([...cur, ...datasets])) });
+              // v67: linking starts from the Silver tables. A chosen table that has no Gold view yet gets one now (the same automatic build as "Build Gold view"), one table per request.
+              const missing = (need || []).filter((d) => datasets.includes(d.ds) && !d.view);
+              const made = [], failed = [];
+              for (let i = 0; i < missing.length; i++) {
+                const d = missing[i], nm = d.title || friendlyDs(d.ds);
+                if (live) setSt((s) => ({ ...s, prog: "Creating the Gold view for " + nm + " (" + (i + 1) + " of " + missing.length + ")..." }));
+                try { await api({ action: "build_view", dataset: d.ds, mapping: {} }); made.push(nm); } catch (e) { failed.push(nm + ": " + ((e && e.message) || "could not build")); }
+              }
+              if (made.length && onBuilt) onBuilt();
+              const sr = await api({ action: "links_scope_set", datasets: Array.from(new Set([...cur, ...datasets])) });
+              const skipped = failed.length ? failed : ((sr && sr.skipped) || []).map((x) => friendlyDs(x));
               const r = await autoLinkRun(api, (p) => { if (live) setSt((s) => ({ ...s, prog: p })); }, undefined, true);
               try { await api({ action: "drill_auto" }); } catch (_) { /* drill-downs are a bonus */ }
-              if (live) setSt((s) => ({ ...s, busy: false, prog: "", text: r.text || (datasets.length < 2 ? "There is only one table so far, so there is nothing to link yet." : "SAMM found no new links to make."), tick: s.tick + 1 }));
+              if (live) setSt((s) => ({ ...s, busy: false, prog: "", made, skipped, text: r.text || (datasets.length < 2 ? "There is only one table so far, so there is nothing to link yet." : "SAMM found no new links to make."), tick: s.tick + 1 }));
             } catch (e) { if (live) setSt((s) => ({ ...s, busy: false, prog: "", err: e, tick: s.tick + 1 })); }
           })();
           return () => { live = false; };
@@ -4654,6 +4664,8 @@
               <div className="text-sm font-semibold text-white">Link this client's tables</div>
               <p className="text-xs text-[#A0A0A0]">SAMM compares the values in each table (for example site codes or fiscal years) and links the tables that belong together. Links it is sure about are approved for you; the rest wait for your decision in the next step. Only the tables you chose are used.</p>
               {st.busy && <div data-testid="wiz-link-busy" className="text-xs text-amber-300">⏳ {st.prog || "Working..."}</div>}
+              {!st.busy && st.made.length > 0 && <div data-testid="wiz-link-made" className="text-xs text-green-300">Created the Gold view for {st.made.length} table{st.made.length === 1 ? "" : "s"} that did not have one: {st.made.join(", ")}.</div>}
+              {!st.busy && st.skipped.length > 0 && <div data-testid="wiz-link-skipped" className="text-xs text-amber-200">Not linked ({st.skipped.length}): {st.skipped.join("; ")}. Build the Gold view for it on the Silver tab, then come back.</div>}
               {!st.busy && st.text && <div data-testid="wiz-link-result" className="text-xs text-green-300">{st.text}</div>}
               <ErrBox err={st.err} />
             </div>
@@ -4853,10 +4865,10 @@
                         return (
                           <label key={d.ds} data-testid="choose-row" title={d.ds} className="flex flex-wrap items-center gap-x-2 px-2 py-1 border border-[#262626] rounded cursor-pointer hover:border-[#3D3D3D] text-xs">
                             <input type="checkbox" data-testid="choose-tick" checked={chosen.includes(d.ds)} onChange={() => onToggle(d.ds)} />
-                            <span className="text-white font-semibold">{nice(m.label || (d.view && titleOf(d.view)) || friendlyDs(d.ds))}</span>
-                            <span className="text-[#808080]">{m.source === "database" ? "database" : "files"}{m.combined ? " · combined" : ""}{m.links ? " · " + m.links + " approved link(s)" : ""}</span>
+                            <span className="text-white font-semibold">{nice(m.label || d.title || (d.view && titleOf(d.view)) || friendlyDs(d.ds))}</span>
+                            <span className="text-[#808080]">{m.source === "database" ? "database" : "files"}{m.combined || d.kind === "combined" ? " · combined" : ""}{m.links ? " · " + m.links + " approved link(s)" : ""}</span>
                             {m.new && <span data-testid="choose-new" className="px-1.5 rounded-full border border-amber-600 text-amber-300 text-[10px]">new</span>}
-                            <span className={"px-1.5 rounded-full text-[10px] " + (d.view ? "bg-green-900 text-green-200" : "bg-[#333] text-[#BBB]")}>{d.view ? "Gold view built" : "no Gold view yet"}</span>
+                            <span className={"px-1.5 rounded-full text-[10px] " + (d.view ? "bg-green-900 text-green-200" : "bg-[#333] text-[#BBB]")}>{d.view ? "Gold view built" : "Gold view created when you link"}</span>
                           </label>
                         );
                       })}
@@ -4937,7 +4949,7 @@
           })();
           return () => { live = false; };
         }, [tick]);
-        const everyDs = (rows || []).map((d) => ({ ds: d.dataset, state: "done", view: d.view || "", jobId: null }));
+        const everyDs = (rows || []).map((d) => ({ ds: d.dataset, state: "done", view: d.view || "", jobId: null, title: d.title || "", kind: d.kind || "" }));
         const chosen = sel === null ? everyDs.map((d) => d.ds) : everyDs.map((d) => d.ds).filter((x) => sel.includes(x));
         const ds = everyDs.filter((d) => chosen.includes(d.ds));
         const toggle = (x) => onSel(chosen.includes(x) ? chosen.filter((y) => y !== x) : [...chosen, x]);
@@ -4966,7 +4978,7 @@
               </div>
             )}
             {rows !== null && everyDs.length > 0 && phase === "choose" && <WizChoose rows={everyDs} meta={meta} chosen={chosen} clientLabel={clientLabel} onToggle={toggle} onAll={(on) => onSel(on ? everyDs.map((d) => d.ds) : [])} onNext={() => onGo("link")} />}
-            {rows !== null && everyDs.length > 0 && phase === "link" && <WizLink api={api} role={role} datasets={chosen} onBack={() => onGo("choose")} backLabel="Back to the tables" onNext={() => onGo("review")} />}
+            {rows !== null && everyDs.length > 0 && phase === "link" && <WizLink api={api} role={role} datasets={chosen} need={everyDs} onBuilt={() => setTick((x) => x + 1)} onBack={() => onGo("choose")} backLabel="Back to the tables" onNext={() => onGo("review")} />}
             {rows !== null && everyDs.length > 0 && phase === "review" && <WizReview api={api} role={role} onBack={() => onGo("link")} onNext={() => onGo("map")} />}
             {rows !== null && everyDs.length > 0 && phase === "map" && <WizMap api={api} datasets={ds} onAsk={onAsk} onBuilt={() => { onChanged(); setTick((n) => n + 1); }} onBack={() => onGo("review")} onNext={() => onGo("ready")} nextLabel="Next: move to reporting" />}
             {rows !== null && everyDs.length > 0 && phase === "ready" && <WizReady api={api} datasets={ds} clientLabel={clientLabel} onAsk={onAsk} onReports={onReports} onBack={() => onGo("map")} onPublish={publishAll} />}
@@ -6261,7 +6273,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v66</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v67</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
