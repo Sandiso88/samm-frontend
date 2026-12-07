@@ -300,6 +300,8 @@
 
         const serverMsg = data.error || data.message || (rawText ? rawText.slice(0, 200) : "");
         const status = res.status;
+        const dbMsg = /^(Could not connect|Connected, but could not|Could not read the list of tables)/i.test(serverMsg || "");
+        const dbForm = /^(SAMM cannot find|Enter the server's host|Enter the database name|Enter the database password|The port must|Give the connection a name|Choose a database type|That database type is not supported|The driver for )/i.test(serverMsg || "");
         const hints = {
           400: ["The request or the generated SQL was rejected. Try rephrasing the question."],
           401: payload && payload.action === "login" ? ["Check the e-mail and password. After five wrong tries the account pauses for 15 minutes.", "New accounts start on the starting password; your administrator can reset yours."] : ["Your sign-in is missing, wrong or has ended. Sign out and sign in again.", "If you use an access token, ask an admin to check SAMM_TOKEN_REGISTRY on the Lambda."],
@@ -316,7 +318,7 @@
         };
         throw new ApiError(
           serverMsg || "Request failed (HTTP " + status + ").",
-          hints[status] || (status >= 500 ? ["Server error. Check the CloudWatch logs for SAMM-AI-Query-Engine."] : []),
+          dbMsg ? dbErrorHints(serverMsg) : dbForm ? ["Check the connection details, one box at a time."] : (hints[status] || (status >= 500 ? ["Server error. Check the CloudWatch logs for SAMM-AI-Query-Engine."] : [])),
           status
         );
       }
@@ -2491,6 +2493,7 @@
           return (
             <div className="border border-[#2D2D2D] rounded-xl p-4 space-y-3 bg-[#1B1B1B]" data-testid="mapping-editor" data-layout="steps">
               <div className="text-[11px] text-[#808080]">{pm.view_exists ? "Existing Gold view " + pm.view : "New Gold view " + pm.view} · about {pm.estimated_rows} rows · {pm.rows.length} fields</div>
+              <PreviewToggle api={api} dataset={dataset} testid="map-preview" label="Preview the data (Silver rows)" />
               {locked && <div data-testid="editor-locked" className="text-xs text-amber-300 bg-[#241E10] border border-amber-800 rounded p-2">You can look at this view but not change it. Only its owner ({pm.owner}) or an administrator can.</div>}
               <div data-testid="sub-steps" className="flex flex-wrap gap-1.5">
                 {SUBS.map(([id, label, n], k) => (
@@ -2616,6 +2619,7 @@
               </div>
               {onClose && <button onClick={onClose} className="text-xs text-[#A0A0A0] hover:text-white underline">Close</button>}
             </div>
+            <PreviewToggle api={api} dataset={dataset} testid="map-preview" label="Preview the data (Silver rows)" />
             {locked && <div data-testid="editor-locked" className="text-xs text-amber-300 bg-[#241E10] border border-amber-800 rounded p-2">You can look at this view but not change it. Only its owner ({pm.owner}) or an administrator can.</div>}
             <div className="flex gap-1 border-b border-[#2D2D2D]">{tabBtn("map", "Field mapping")}{tabBtn("rules", "Rules (" + active + " active)")}</div>
 
@@ -2787,6 +2791,76 @@
           </div>
         );
       }
+      // v69: ONE preview used at every step of the data life (source database, Bronze, Silver, mapping, links, Gold, reports).
+      // It opens with 50 rows; "Show more rows" asks for 150, then 500. Search, column hide/show and sticky headers work the same everywhere.
+      function RowsPreview({ load, highlight, testid, metaTestid, errorTestid, resetKey, title }) {
+        const tid = testid || "rows-preview";
+        const [limit, setLimit] = useState(50);
+        const [res, setRes] = useState(null);
+        const [err, setErr] = useState(null);
+        const [busy, setBusy] = useState(false);
+        const [q, setQ] = useState("");
+        const [hidden, setHidden] = useState({});
+        const [pick, setPick] = useState(false);
+        useEffect(() => {
+          let stop = false; setBusy(true); setErr(null);
+          Promise.resolve().then(() => load(limit)).then((r) => { if (!stop) setRes(r); }).catch((e) => { if (!stop) setErr(e); }).finally(() => { if (!stop) setBusy(false); });
+          return () => { stop = true; };
+        }, [limit, resetKey]);
+        const cols = res ? (res.columns && res.columns.length ? res.columns : Object.keys((res.rows || [])[0] || {})) : [];
+        const shown = cols.filter((c) => !hidden[c]);
+        const needle = q.trim().toLowerCase();
+        const rows = res ? (res.rows || []).filter((r) => !needle || cols.some((c) => String(r[c] == null ? "" : r[c]).toLowerCase().includes(needle))) : [];
+        const got = res ? (res.rows || []).length : 0;
+        const more = res && got >= limit && limit < 500 && (res.total == null || res.total > got);
+        return (
+          <div data-testid={tid} className="border border-[#2D2D2D] rounded-lg p-2 bg-[#1B1B1B] space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {title && <b className="text-white mr-1">{title}</b>}
+              <input data-testid={tid + "-search"} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search these rows" className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white w-40" />
+              {cols.length > 0 && <button data-testid={tid + "-cols"} onClick={() => setPick(!pick)} className="border border-[#3D3D3D] hover:border-amber-500 text-[#C0C0C0] px-2 py-1 rounded">Columns ({shown.length}/{cols.length})</button>}
+              {busy && <span className="text-[#808080]">Loading...</span>}
+            </div>
+            {pick && (
+              <div data-testid={tid + "-colbox"} className="flex flex-wrap gap-x-3 gap-y-1 max-h-28 overflow-auto border border-[#2D2D2D] rounded p-2 text-[11px] text-[#C0C0C0]">
+                <button className="underline" onClick={() => setHidden({})}>All</button>
+                <button className="underline" onClick={() => { const h = {}; cols.forEach((c) => { h[c] = true; }); setHidden(h); }}>None</button>
+                {cols.map((c) => <label key={c} className="flex items-center gap-1"><input type="checkbox" data-testid={tid + "-col"} checked={!hidden[c]} onChange={(e) => setHidden({ ...hidden, [c]: !e.target.checked })} />{c}</label>)}
+              </div>
+            )}
+            {err && <div data-testid={errorTestid || (tid + "-error")} className="text-xs text-amber-200">{err.message || "Could not load the rows."}{(err.details || []).map((d, i) => <div key={i} className="text-[#A0A0A0]">{d}</div>)}</div>}
+            {res && res.error && <div data-testid={errorTestid || (tid + "-error")} className="text-xs text-amber-200">{res.error}</div>}
+            {res && !res.error && (
+              <>
+                <div data-testid={metaTestid || (tid + "-meta")} className="text-[11px] text-[#A0A0A0]">
+                  {res.file ? res.file + " · " : ""}{res.total != null ? Number(res.total).toLocaleString() + " rows" : ""}{got ? " · showing the first " + got : ""}{needle ? " · " + rows.length + " match" + (rows.length === 1 ? "" : "es") + " your search" : ""}{res.note ? " · " + res.note : ""}{(res.skipped || []).length ? " · " + res.skipped.length + " binary column(s) not shown" : ""}
+                </div>
+                {rows.length === 0
+                  ? <div className="text-xs text-[#808080]">{got ? "No rows match your search." : "No rows to show."}</div>
+                  : (
+                    <div className="overflow-auto max-h-80 border border-[#2D2D2D] rounded-lg">
+                      <table className="w-full text-[11px] font-mono">
+                        <thead><tr>{shown.map((c) => <th key={c} data-testid={highlight === c ? tid + "-hl" : undefined} className={"text-left px-2 py-1 sticky top-0 whitespace-nowrap " + (highlight === c ? "text-black bg-amber-400" : "text-amber-400 bg-[#1D1D1D]")}>{c}</th>)}</tr></thead>
+                        <tbody>{rows.map((r, i) => <tr key={i} className="border-t border-[#2D2D2D]">{shown.map((c) => <td key={c} className={"px-2 py-1 whitespace-nowrap max-w-[220px] truncate " + (highlight === c ? "bg-amber-500/10 text-amber-100" : "text-[#D0D0D0]")} title={String(r[c] == null ? "" : r[c])}>{String(r[c] == null ? "" : r[c])}</td>)}</tr>)}</tbody>
+                      </table>
+                    </div>
+                  )}
+                {more && <button data-testid={tid + "-more"} disabled={busy} onClick={() => setLimit(limit < 150 ? 150 : 500)} className="text-[11px] underline text-amber-300 hover:text-amber-200 disabled:opacity-50">Show more rows</button>}
+              </>
+            )}
+          </div>
+        );
+      }
+      // A small "Preview the data" button that opens the data viewer under it. Used wherever a table is reviewed.
+      function PreviewToggle({ api, dataset, initial, label, testid }) {
+        const [open, setOpen] = useState(false);
+        return (
+          <div className="space-y-2">
+            <button type="button" data-testid={testid || "preview-toggle"} aria-expanded={open} onClick={() => setOpen(!open)} className="border border-[#3D3D3D] hover:border-amber-500 text-[#E0E0E0] text-[11px] px-2 py-1 rounded">{open ? "Hide the data" : (label || "Preview the data")}</button>
+            {open && <DataViewer api={api} dataset={dataset} initial={initial || "silver"} />}
+          </div>
+        );
+      }
       function DataViewer({ api, dataset, view, initial }) {
         const ctx = React.useContext(SplitCtx);
         const [showAll, setShowAll] = useState(false);
@@ -2794,24 +2868,12 @@
         const liveOn = ctx.open && !ctx.reportId && sameSet(ctx.dataset, dataset) && ctx.live;
         useEffect(() => { setShowAll(false); }, [ctx.live && ctx.live.id]);
         const [layer, setLayer] = useState(initial || "gold");
-        const [res, setRes] = useState({});
-        const [busy, setBusy] = useState(false);
-        const load = async (l) => {
-          setLayer(l);
-          if (res[l]) return;
-          setBusy(true);
-          try { const r = await api({ action: "data_peek", dataset, layer: l }); setRes((p) => ({ ...p, [l]: r })); }
-          catch (e) { setRes((p) => ({ ...p, [l]: { error: e.message || "Could not load." } })); } finally { setBusy(false); }
-        };
-        useEffect(() => { load(initial || "gold"); }, []);
-        const cur = res[layer];
         return (
           <div data-testid="data-viewer" className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1B1B1B] space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
               {[["bronze", "Bronze · original file"], ["silver", "Silver · converted rows"], ["gold", "Gold · business view"]].map(([l, label]) => (
-                <button key={l} data-testid={"layer-" + l} onClick={() => load(l)} className={"px-2 py-1 rounded border " + (layer === l ? "border-amber-500 text-amber-300" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white")}>{label}</button>
+                <button key={l} data-testid={"layer-" + l} onClick={() => setLayer(l)} className={"px-2 py-1 rounded border " + (layer === l ? "border-amber-500 text-amber-300" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white")}>{label}</button>
               ))}
-              {busy && <span className="text-[#808080]">Loading...</span>}
               <button data-testid="data-ask" onClick={() => openSplit({ dataset, view })} className="ml-auto px-2 py-1 rounded border border-amber-500/60 text-amber-300 hover:bg-amber-500/10">Ask SAMM</button>
             </div>
             {liveOn && !showAll && (
@@ -2821,15 +2883,7 @@
               </div>
             )}
             {liveOn && !showAll && <div data-testid="live-table"><DataTable rows={liveOn.rows} /></div>}
-            {cur && cur.error && <div data-testid="peek-error" className="text-xs text-amber-200">{cur.error}</div>}
-            {cur && !cur.error && !(liveOn && !showAll) && (
-              <>
-                <div data-testid="peek-meta" className="text-[11px] text-[#A0A0A0]">
-                  {cur.file ? cur.file + " · " : ""}{cur.total != null ? Number(cur.total).toLocaleString() + " rows" : ""}{(cur.rows || []).length ? " · showing the first " + cur.rows.length : ""}{cur.note ? " · " + cur.note : ""}
-                </div>
-                <DataTable columns={cur.columns} rows={cur.rows} />
-              </>
-            )}
+            {!(liveOn && !showAll) && <RowsPreview key={layer} testid="peek" metaTestid="peek-meta" errorTestid="peek-error" load={(n) => api({ action: "data_peek", dataset, layer, limit: n })} />}
           </div>
         );
       }
@@ -3228,6 +3282,7 @@
         const [gone, setGone] = useState(false);
         const [choice, setChoice] = useState({});
         const [editing, setEditing] = useState(null);
+        const [peekDs, setPeekDs] = useState(null);        // v69: the table whose rows are being previewed
         const notified = useRef(false);
         useEffect(() => {
           if (!live || gone) return undefined;
@@ -3282,9 +3337,11 @@
                 <span className="text-[#A0A0A0]">{d.state}</span>
                 {d.view && <span data-testid="gold-pointer" className="text-green-300" title={d.view}>Gold view: {titleOf(d.view) || friendlyDs(ds)} (see the Gold views tab)</span>}
                 {d.state === "review" && <button data-testid={"job-edit-" + ds} onClick={() => setEditing(editing === ds ? null : ds)} className="underline text-amber-400 hover:text-amber-300">Review mapping & rules</button>}
+                {["review", "approval", "done"].includes(d.state) && !d.error && <button data-testid={"job-preview-" + ds} onClick={() => setPeekDs(peekDs === ds ? null : ds)} className="underline text-[#C0C0C0] hover:text-amber-300">{peekDs === ds ? "Hide the data" : "Preview the data"}</button>}
                 {d.error && <span className="text-red-300">{d.error}</span>}
               </div>
               {d.view && <DatasetTools api={api} dataset={ds} view={d.view} onAsk={onAsk} layer="bronze" />}
+              {peekDs === ds && <DataViewer api={api} dataset={ds} view={d.view} initial="silver" />}
               </div>
             ))}
             {!live && ["engineer", "admin", "system_admin"].includes(window.__sammRole) && <BronzeDelete api={api} job={job} onGone={() => setTimeout(() => onDismiss && onDismiss(), 1500)} />}
@@ -3722,6 +3779,7 @@
       }
 
       function LinksPanel({ api, role, tableLabel, focus }) {
+        const [lpv, setLpv] = useState({});        // v69: link cards whose two sides are being previewed
         const [open, setOpen] = useState(false);
         const [busy, setBusy] = useState("");
         const [err, setErr] = useState(null);
@@ -3956,6 +4014,12 @@
                         <span data-testid="link-status" className={"ml-auto px-2 py-0.5 rounded-full border text-[10px] " + (c.status === "approved" ? "border-green-700 text-green-300" : c.status === "rejected" ? "border-red-800 text-red-300" : "border-[#3D3D3D] text-[#A0A0A0]")}>{c.status === "new" ? "not checked" : c.status}</span>
                       </div>
                       {showDet && <LinkStats link={{ ...link, stats: c.stats || link.stats }} bare />}
+                      {lpv[c.id] && (
+                        <div data-testid="link-preview-panel" className="grid grid-cols-1 xl:grid-cols-2 gap-2 mt-2">
+                          <RowsPreview testid="link-peek-a" title={nice(c.a_label) + " · " + c.a.column} highlight={c.a.column} load={(n) => api({ action: "data_peek", dataset: c.a.dataset, layer: "gold", limit: n })} />
+                          <RowsPreview testid="link-peek-b" title={nice(c.b_label) + " · " + c.b.column} highlight={c.b.column} load={(n) => api({ action: "data_peek", dataset: c.b.dataset, layer: "gold", limit: n })} />
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
                         <button data-testid="link-check" disabled={busy === c.id} onClick={() => check(c)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded disabled:opacity-50">{c.stats ? "Check again" : "Check"}</button>
                         {c.stats && c.status !== "approved" && (c.stats.usable
@@ -3963,6 +4027,7 @@
                           : <span data-testid="link-cannot" className="text-[11px] text-[#A0A0A0]">Cannot be approved: {c.stats.relation === "many-to-many" ? "both columns repeat values, so joining would multiply rows. Link through a table that has one row per value." : "no values match."}</span>)}
                         {c.status === "approved" && (link.auto || c.auto) && <span data-testid="link-auto" className="text-[11px] text-green-300">Approved automatically</span>}
                         {c.stats && c.status !== "rejected" && <button data-testid="link-reject" disabled={busy === c.id} onClick={() => decide(c, "reject")} className="border border-red-800 text-red-300 hover:bg-red-900/30 px-2 py-0.5 rounded disabled:opacity-50">Reject</button>}
+                        <button data-testid="link-preview" onClick={() => setLpv((m) => ({ ...m, [c.id]: !m[c.id] }))} className="border border-[#3D3D3D] hover:border-amber-500 text-[#E0E0E0] px-2 py-0.5 rounded">{lpv[c.id] ? "Hide the data" : "Preview both sides"}</button>
                         {done && st && <button data-testid="link-details" onClick={() => setDet((d) => ({ ...d, [c.id]: !d[c.id] }))} className="underline text-[11px] text-[#808080] hover:text-amber-300">{det[c.id] ? "Hide details" : "Details"}</button>}
                       </div>
                     </div>
@@ -4179,6 +4244,33 @@
 
       // v35: direct database connections (additive: files and folders work exactly as before)
       const NEW_CLIENT = "__new_client__";
+      // v68: catch the common slips in the database form before anything is sent (a server address typed in the user or database box, a database type typed as the database, a port that belongs to another type).
+      const DB_PORTS = { sqlserver: 1433, postgres: 5432, mysql: 3306 };
+      const DB_LABELS = { sqlserver: "Microsoft SQL Server", postgres: "PostgreSQL", mysql: "MySQL / MariaDB" };
+      const looksLikeHost = (v) => { v = String(v || "").trim(); return v.length > 3 && v.indexOf("@") < 0 && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v) && /\.(com|net|org|io|co|uk|cloud|local|internal|windows\.net|amazonaws\.com)$/i.test(v); };
+      function dbFormProblems(f) {
+        const errors = [], warns = [];
+        const host = String(f.host || "").trim(), user = String(f.user || "").trim(), dbn = String(f.database || "").trim();
+        if (host && /_/.test(host)) errors.push("The server address has an underscore, so it looks like a database name. The server address is the long name ending in .amazonaws.com (or similar).");
+        if (user && (looksLikeHost(user) || (host && user === host))) errors.push("The user name looks like a server address. It should be the database user, for example sandiso_datore.");
+        if (dbn && (looksLikeHost(dbn) || (host && dbn === host))) errors.push("The database name looks like a server address. It should be the name of one database on that server.");
+        if (dbn && /^(mysql|mariadb|sql ?server|postgres(ql)?|microsoft sql server)$/i.test(dbn) && dbn !== "mysql" && dbn !== "postgres") warns.push("'" + dbn + "' is a database type, not a database. Use the exact name of a database on the server.");
+        if (dbn && user && dbn === user) warns.push("The database name is the same as the user name. That is usually a slip; check the database name.");
+        const port = Number(f.port || 0), mine = DB_PORTS[f.type];
+        if (port) { const other = Object.keys(DB_PORTS).find((k) => DB_PORTS[k] === port && k !== f.type); if (other && port !== mine) warns.push("Port " + port + " is the usual port for " + DB_LABELS[other] + ", but the type is " + (DB_LABELS[f.type] || f.type) + ". Check both."); }
+        return { errors, warns };
+      }
+      // v68: what a database connection error means, in plain words (the server's own message is still shown above it).
+      function dbErrorHints(msg) {
+        const m = String(msg || "");
+        if (/\(1045,|password authentication failed|Login failed for user|28P01/i.test(m)) return ["The server refused the user name or password. Check the User name box holds only the database user, and type the password again."];
+        if (/\(1044,|permission denied for database|Cannot open database|not able to access the database/i.test(m)) return ["The login works, but that user may not open this database. Check the spelling of the Database name (it must be a database on the server, not the server address or the type). If the spelling is right, ask the database administrator to give this user SELECT on it."];
+        if (/\(1049,|Unknown database|database ".*" does not exist|\b4060\b/i.test(m)) return ["The server has no database with that name. Open a SQL tool and run SHOW DATABASES; (MySQL) or list the databases, then type the exact name."];
+        if (/buffer too small|unexpected eof|bad packet|invalid packet|incomplete read|protocol/i.test(m)) return ["The server answered in a different language from the chosen Type. Check the Type and the Port together: MySQL / MariaDB 3306, SQL Server 1433, PostgreSQL 5432."];
+        if (/\(2003,|\(2002,|\(2013,|timed out|timeout|refused|unreachable|10060|could not translate host|name or service not known|getaddrinfo/i.test(m)) return ["SAMM could not reach the server. Check the address and port, that the server is set to Publicly accessible, and that its security group lets the port in."];
+        if (/ssl|certificate|tls/i.test(m)) return ["The secure connection failed. Try again with Check the server's certificate unticked, or ask for the server's certificate to be installed."];
+        return ["Check the server address, port, user name, password and database name, one box at a time."];
+      }
       function DbPanel({ client: clientProp, clientName, apiFor, onJobs, clients, clientNames, canAddClient, onClientsChanged, onPhase, onClientPicked }) {
         const [client, setClient] = useState(clientProp);       // v61: the client this panel works on (follows the page, or the client a connection was just saved under)
         useEffect(() => { setClient(clientProp); }, [clientProp]);
@@ -4200,6 +4292,12 @@
         const [err, setErr] = useState(null);
         const [run, setRun] = useState(null);
         const [filter, setFilter] = useState("");
+        const [all, setAll] = useState(null);                 // v68: every saved connection of every client this person may see
+        const [tryErr, setTryErr] = useState(null);           // v68: result of "Test connection" inside the form
+        const [tryOk, setTryOk] = useState("");
+        const [peekKey, setPeekKey] = useState(null);         // v69: the database table whose first rows are being previewed
+        const [removing, setRemoving] = useState(null);       // v68: a connection being removed (confirmed by typing delete)
+        const [typedDel, setTypedDel] = useState("");
         const off = new Date().getTimezoneOffset() / 60;              // local -> UTC hours
         const toUtc = (h, d) => { const x = h + off; return { hour: ((x % 24) + 24) % 24, day: ((d + Math.floor(x / 24)) % 7 + 7) % 7 }; };
         const toLocal = (h, d) => { const x = h - off; return { hour: ((x % 24) + 24) % 24, day: ((d + Math.floor(x / 24)) % 7 + 7) % 7 }; };
@@ -4210,6 +4308,7 @@
             const [t, l] = await Promise.all([api({ action: "db_types" }), api({ action: "db_list" })]);
             setTypes(t.types || []); setList(l.connections || []);
           } catch (e) { setErr(e); setList([]); }
+          try { setAll(((await api({ action: "db_list_all" })).connections) || []); } catch (_) { setAll(null); }      // an older server has no such action: the panel simply stays away
         };
         useEffect(() => {
           setSel(null); setTabs(null); setForm(null); setRun(null);
@@ -4224,6 +4323,11 @@
             // v60: every data source is saved under a named client. A new client can be added here; an existing one is simply picked.
             let owner = form.client, ownerName = (clientNames || {})[owner] || owner;
             if (owner === NEW_CLIENT) {
+              // v68: prove the connection works BEFORE a client is created, so a wrong box never leaves an empty client behind.
+              const probe = { action: "db_try", ...form, port: form.port ? Number(form.port) : undefined };
+              delete probe.newClient; delete probe.client; delete probe.id; if (!form.password) delete probe.password;
+              if (form.copyFrom) { probe.copy_from = form.copyFrom; } delete probe.copyFrom;
+              await api(probe);
               const made = await apiFor(undefined)({ action: "client_add", name: form.newClient });
               owner = made.id; ownerName = made.name || made.id;
               if (onClientsChanged) onClientsChanged();
@@ -4231,6 +4335,8 @@
             const mine = apiFor(owner);
             const body = { action: "db_save", ...form, client: owner, port: form.port ? Number(form.port) : undefined };
             delete body.newClient;
+            if (form.copyFrom) body.copy_from = form.copyFrom;
+            delete body.copyFrom;
             if (!form.password) delete body.password;
             const r = await mine(body);
             const id = r.connection.id;
@@ -4276,24 +4382,47 @@
         };
         useEffect(() => {
           if (!run || run.finished || !run.id) return undefined;
-          let stop = false;
+          let stop = false, delivered = false, t = null;
           const tick = async () => {
+            if (delivered) return;
             try {
               const r = await api({ action: "db_status", run: run.id });
-              if (stop) return;
+              if (stop || delivered) return;
               if (r.finished) {
+                // v68: deliver the finished run ONCE and stop asking. Until now the timer kept running, so every 3 seconds the same tables were added to the list again (duplicate cards, and the card being reviewed closed).
+                delivered = true; if (t) clearInterval(t);
                 setRun((p) => ({ ...p, tables: r.tables, finished: true })); setBusy("");
                 const jobs = r.tables.filter((x) => x.job_id);
                 if (jobs.length) onJobs({ client, batch: run.batch, name: run.name, toReports: run.toReports, tables: jobs });
               } else setRun((p) => ({ ...p, tables: r.tables }));
             } catch (e) { if (!stop) { setErr(e); setBusy(""); setRun((p) => ({ ...p, finished: true })); } }
           };
-          const t = setInterval(tick, 3000); tick();
+          t = setInterval(tick, 3000); tick();
           return () => { stop = true; clearInterval(t); };
         }, [run && run.id]);
+        const tryIt = async () => {
+          setBusy("try"); setTryErr(null); setTryOk("");
+          try {
+            const body = { action: "db_try", ...form, port: form.port ? Number(form.port) : undefined };
+            delete body.newClient; delete body.client; if (!form.password) delete body.password;
+            if (form.copyFrom) body.copy_from = form.copyFrom; delete body.copyFrom;
+            const r = await api(body);
+            setTryOk("Connected. " + r.tables + " table(s) and " + r.views + " view(s) found. Nothing has been saved yet.");
+          } catch (e) { setTryErr(e); } finally { setBusy(""); }
+        };
         const remove = async (c) => {
-          if (!window.confirm("Remove the connection '" + c.name + "'? The data already loaded stays; the saved password is deleted.")) return;
-          try { await api({ action: "db_delete", id: c.id }); if (sel && sel.id === c.id) { setSel(null); setTabs(null); } await load(); } catch (e) { setErr(e); }
+          // v68: confirmed by typing delete, like every other removal; the connection's own name is shown instead of being typed.
+          if (!isDeleteWord(typedDel)) return;
+          try { await apiFor(c.client || client)({ action: "db_delete", id: c.id }); if (sel && sel.id === c.id) { setSel(null); setTabs(null); } setRemoving(null); setTypedDel(""); await load(); } catch (e) { setErr(e); }
+        };
+        const duplicate = (c) => {
+          setForm({ ...blank, type: c.type, host: c.host, port: c.port ? String(c.port) : "", user: c.user, encrypt: c.encrypt !== false, verify_cert: c.verify_cert !== false, client: "", name: "", database: "", password: "", copyFrom: { client: c.client || client, id: c.id } });
+          setMsg(""); setErr(null); setTryErr(null); setTryOk("");
+        };
+        const openFromAll = (c) => {
+          setErr(null);
+          if (!c.client || c.client === client) { openTables(c); return; }
+          pendingOpen.current = c; if (onClientPicked) onClientPicked(c.client); setClient(c.client);
         };
         const field = "bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white text-xs";
         const shown = (tabs || []).filter((x) => !filter || x.key.toLowerCase().includes(filter.toLowerCase()));
@@ -4303,8 +4432,30 @@
           <div data-testid="db-panel" className="border border-[#3D3D3D] rounded-xl p-4 space-y-3 bg-[#1E1E1E] text-xs">
             <div className="text-sm font-semibold text-white">Connect to a database{(() => { const k = form && form.client && form.client !== NEW_CLIENT ? form.client : (form && form.client === NEW_CLIENT ? "" : client); const n = form && form.client === NEW_CLIENT ? form.newClient.trim() : ((clientNames || {})[k] || k || clientName); return n ? " for " + n : ""; })()}</div>
             <div className="text-[#A0A0A0]">SAMM reads the tables straight from the database and brings them through Bronze, Silver and Gold like any other data. The password is kept in a secure vault, never in this screen or in SAMM's files. SAMM only reads; it never writes to your database.</div>
+            {clients && clients.length > 1 && !form && (
+              <label className="flex items-center gap-2 text-[#C0C0C0]">Client
+                <select data-testid="db-client-pick" value={client || ""} onChange={(e) => { if (onClientPicked) onClientPicked(e.target.value); setClient(e.target.value); }} className={field}>
+                  {clients.map((c) => <option key={c} value={c}>{(clientNames || {})[c] || c}</option>)}
+                </select>
+                <span className="text-[#808080]">The connections below belong to this client.</span></label>
+            )}
             <ErrBox err={err} />
             {msg && <div data-testid="db-msg" className="text-green-300">{msg}</div>}
+            {all && all.length > 0 && !form && (
+              <div data-testid="db-all-panel" className="border border-[#2D2D2D] rounded-lg p-3 space-y-1">
+                <div className="text-white font-semibold">Saved connections, all clients <span className="text-[#808080] font-normal">({all.length})</span></div>
+                <div className="text-[#808080]">These stay here even if nothing has been loaded yet. Press Open to carry on with that connection.</div>
+                {all.map((c) => (
+                  <div key={(c.client || "") + "|" + c.id} data-testid="db-all-row" className="flex flex-wrap items-center gap-2 border-t border-[#262626] pt-1">
+                    <span data-testid="db-all-client" className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#333] text-amber-400">{(clientNames || {})[c.client] || c.client}</span>
+                    <b className="text-white">{c.name}</b>
+                    <span className="text-[#808080]">{c.database} · {c.last_run ? "last loaded " + String(c.last_run).replace("T", " ").slice(0, 16) + " UTC" : "nothing loaded yet"}</span>
+                    <span className="flex-1" />
+                    <button data-testid="db-all-open" onClick={() => openFromAll(c)} disabled={!!busy} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-1 rounded disabled:opacity-50">Open</button>
+                  </div>
+                ))}
+              </div>
+            )}
             {list === null && <div className="text-[#A0A0A0]">Loading...</div>}
             {list && list.length === 0 && !form && <div data-testid="db-empty" className="text-[#808080]">No database connections yet for this client.</div>}
             {(list || []).map((c) => (
@@ -4314,11 +4465,23 @@
                 <span className="text-[#808080]">{c.schedule && c.schedule.every !== "off" ? "refreshes " + c.schedule.every : "on demand"}{c.last_run ? " · last run " + String(c.last_run).replace("T", " ").slice(0, 16) + " UTC" : ""}</span>
                 <span className="flex-1" />
                 <button data-testid="db-open" onClick={() => openTables(c)} disabled={!!busy} className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold px-3 py-1 rounded">Choose tables / Extract</button>
-                <button data-testid="db-edit" onClick={() => { setForm({ ...blank, ...c, client: client || "", password: "" }); setMsg(""); setErr(null); }} className="underline text-[#A0A0A0] hover:text-white">Edit</button>
-                <button data-testid="db-delete" onClick={() => remove(c)} className="underline text-[#A0A0A0] hover:text-white">Remove</button>
+                <button data-testid="db-edit" onClick={() => { setForm({ ...blank, ...c, client: client || "", password: "" }); setMsg(""); setErr(null); setTryErr(null); setTryOk(""); }} className="underline text-[#A0A0A0] hover:text-white">Edit</button>
+                <button data-testid="db-duplicate" onClick={() => duplicate(c)} className="underline text-[#A0A0A0] hover:text-white" title="Start a new connection with the same server, user and password. You choose the client and the database.">Duplicate</button>
+                <button data-testid="db-delete" onClick={() => { setRemoving(removing === c.id ? null : c.id); setTypedDel(""); }} className="underline text-[#A0A0A0] hover:text-white">Remove</button>
+                {removing === c.id && (
+                  <div data-testid="db-remove-panel" className="basis-full space-y-2 border border-red-900 rounded p-2">
+                    <DeleteName what="the connection" name={c.name} />
+                    <div className="text-[#A0A0A0]">The data already loaded stays; the saved password is deleted. Type <b>delete</b> to confirm.</div>
+                    <div className="flex gap-2">
+                      <input data-testid="db-remove-typed" value={typedDel} onChange={(e) => setTypedDel(e.target.value)} placeholder="delete" className={field} />
+                      <button data-testid="db-remove-go" disabled={!isDeleteWord(typedDel)} onClick={() => remove(c)} className="bg-red-700 hover:bg-red-600 disabled:opacity-40 text-white px-3 py-1 rounded">Remove connection</button>
+                      <button onClick={() => { setRemoving(null); setTypedDel(""); }} className="border border-[#3D3D3D] text-white px-3 py-1 rounded">Cancel</button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
-            {!form && <button data-testid="db-add" onClick={() => { setForm({ ...blank, port: "", client: client || "" }); setMsg(""); setErr(null); }} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-2 rounded-lg">+ Add a database connection</button>}
+            {!form && <button data-testid="db-add" onClick={() => { setForm({ ...blank, port: "", client: client || "" }); setMsg(""); setErr(null); setTryErr(null); setTryOk(""); }} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-2 rounded-lg">+ Add a database connection</button>}
             {form && (
               <div data-testid="db-form" className="space-y-2 border border-[#2D2D2D] rounded-lg p-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -4331,32 +4494,40 @@
                     {form.id && <span className="text-[11px] text-[#808080]">A saved connection stays with its client.</span>}</label>
                   {form.client === NEW_CLIENT && (
                     <label className="flex flex-col gap-1 text-[#C0C0C0] sm:col-span-2"><span>New client's name <span className="text-red-400">*</span></span>
-                      <input data-testid="db-new-client" value={form.newClient} onChange={(e) => setForm({ ...form, newClient: e.target.value })} placeholder="e.g. Landsec" className={field} /></label>
+                      <input data-testid="db-new-client" name="samm-new-client" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={form.newClient} onChange={(e) => setForm({ ...form, newClient: e.target.value })} placeholder="e.g. Landsec" className={field} /></label>
                   )}
                   <label className="flex flex-col gap-1 text-[#C0C0C0]">Type
                     <select data-testid="db-type" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value, port: "" })} className={field}>
                       {(types.length ? types : [{ id: "sqlserver", label: "SQL Server", available: true }]).map((t) => <option key={t.id} value={t.id}>{t.label}{t.available === false ? " (driver not installed)" : ""}</option>)}
                     </select></label>
                   <label className="flex flex-col gap-1 text-[#C0C0C0]"><span>Connection name <span className="text-red-400" title="Required">*</span></span>
-                    <input data-testid="db-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Finance system" className={field} /></label>
+                    <input data-testid="db-name" name="samm-conn-name" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Finance system" className={field} /></label>
                   <label className="flex flex-col gap-1 text-[#C0C0C0]">Server address
-                    <input data-testid="db-host" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="e.g. db.example.com" className={field} /></label>
+                    <input data-testid="db-host" name="samm-db-server" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="e.g. db.example.com" className={field} /></label>
                   <label className="flex flex-col gap-1 text-[#C0C0C0]">Port
-                    <input data-testid="db-port" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value.replace(/\D/g, "") })} placeholder={String(typeOf(form.type).port || "")} className={field} /></label>
+                    <input data-testid="db-port" name="samm-db-port" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value.replace(/\D/g, "") })} placeholder={String(typeOf(form.type).port || "")} className={field} /></label>
                   <label className="flex flex-col gap-1 text-[#C0C0C0]">Database name
-                    <input data-testid="db-database" value={form.database} onChange={(e) => setForm({ ...form, database: e.target.value })} className={field} /></label>
+                    <input data-testid="db-database" name="samm-db-database" autoComplete="off" data-lpignore="true" data-1p-ignore="true" value={form.database} onChange={(e) => setForm({ ...form, database: e.target.value })} className={field} /></label>
                   <label className="flex flex-col gap-1 text-[#C0C0C0]">User name (a read-only user is best)
-                    <input data-testid="db-user" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} autoComplete="off" className={field} /></label>
-                  <label className="flex flex-col gap-1 text-[#C0C0C0]">Password {form.id ? "(leave empty to keep the saved one)" : ""}
-                    <input data-testid="db-password" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" className={field} /></label>
+                    <input data-testid="db-user" name="samm-db-user" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} autoComplete="off" data-lpignore="true" data-1p-ignore="true" className={field} /></label>
+                  <label className="flex flex-col gap-1 text-[#C0C0C0]">Password {form.id ? "(leave empty to keep the saved one)" : form.copyFrom ? "(leave empty to use the same password as the connection you copied)" : ""}
+                    <input data-testid="db-password" name="samm-db-secret" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" data-lpignore="true" data-1p-ignore="true" className={field} /></label>
                 </div>
                 <div className="flex flex-wrap gap-4 text-[#C0C0C0]">
                   <label className="flex items-center gap-2"><input data-testid="db-encrypt" type="checkbox" checked={form.encrypt} onChange={(e) => setForm({ ...form, encrypt: e.target.checked })} /> Encrypt the connection (recommended)</label>
                   <label className="flex items-center gap-2"><input data-testid="db-verify" type="checkbox" checked={form.verify_cert} onChange={(e) => setForm({ ...form, verify_cert: e.target.checked })} /> Check the server's certificate</label>
                 </div>
+                {(() => { const pr = dbFormProblems(form); return (pr.errors.length || pr.warns.length) ? (
+                  <div data-testid="db-problems" className="space-y-1">
+                    {pr.errors.map((m, i) => <div key={"e" + i} data-testid="db-problem-error" className="text-red-300">⛔ {m}</div>)}
+                    {pr.warns.map((m, i) => <div key={"w" + i} data-testid="db-problem-warn" className="text-amber-300">⚠ {m}</div>)}
+                  </div>) : null; })()}
+                {tryOk && <div data-testid="db-try-ok" className="text-green-300">{tryOk}</div>}
+                <ErrBox err={tryErr} />
                 <div className="flex gap-2">
-                  <button data-testid="db-save" onClick={save} disabled={!!busy || !form.client || (form.client === NEW_CLIENT && form.newClient.trim().length < 2) || !form.name || !form.host || !form.database || !form.user || (!form.id && !form.password)} className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm px-4 py-2 rounded-lg">{busy === "save" ? "Connecting..." : "Save and test"}</button>
-                  <button onClick={() => { setForm(null); setErr(null); }} className="border border-[#3D3D3D] text-white text-sm px-4 py-2 rounded-lg">Cancel</button>
+                  <button data-testid="db-save" onClick={save} disabled={!!busy || dbFormProblems(form).errors.length > 0 || !form.client || (form.client === NEW_CLIENT && form.newClient.trim().length < 2) || !form.name || !form.host || !form.database || !form.user || (!form.id && !form.password && !form.copyFrom)} className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm px-4 py-2 rounded-lg">{busy === "save" ? "Connecting..." : "Save and test"}</button>
+                  <button data-testid="db-try" onClick={tryIt} disabled={!!busy || dbFormProblems(form).errors.length > 0 || !form.host || !form.database || !form.user || (!form.id && !form.password && !form.copyFrom)} className="border border-[#3D3D3D] hover:border-amber-500 text-white text-sm px-4 py-2 rounded-lg disabled:opacity-50" title="Checks the details without saving anything">{busy === "try" ? "Testing..." : "Test connection"}</button>
+                  <button onClick={() => { setForm(null); setErr(null); setTryErr(null); setTryOk(""); }} className="border border-[#3D3D3D] text-white text-sm px-4 py-2 rounded-lg">Cancel</button>
                 </div>
               </div>
             )}
@@ -4376,11 +4547,13 @@
                       <span className="text-white font-mono">{x.key}</span>
                       <span className="text-[#808080]">{x.kind === "view" ? "view · " : ""}{x.rows != null ? Number(x.rows).toLocaleString() + " rows · " : ""}{x.columns} columns{x.left_out ? " (" + x.left_out + " skipped: not data)" : ""}</span>
                       <span className="flex-1" />
+                      {x.readable && <button data-testid="db-preview" onClick={() => setPeekKey(peekKey === x.key ? null : x.key)} className="underline text-[#C0C0C0] hover:text-amber-300">{peekKey === x.key ? "Hide the rows" : "Preview the rows"}</button>}
                       {x.incremental && (
                         <label className="flex items-center gap-1 text-[#C0C0C0]" title={"After the first full load, only rows where " + x.incremental.column + " is newer are read, and they " + (x.incremental.kind === "new" ? "are added to the dataset (edits to old rows are not seen)." : "update the dataset.")}>
                           <input data-testid="db-incr" type="checkbox" checked={!!incr[x.key]} onChange={(e) => setIncr({ ...incr, [x.key]: e.target.checked })} /> {x.incremental.kind === "new" ? "only new rows" : "only changed rows"} ({x.incremental.column})
                         </label>
                       )}
+                      {peekKey === x.key && <div className="basis-full w-full"><RowsPreview testid="db-peek" title={x.key} load={(n) => api({ action: "db_peek", id: sel.id, key: x.key, limit: n })} /></div>}
                     </div>
                   ))}
                 </div>
@@ -5015,14 +5188,35 @@
         const itemsRef = useRef([]);
         itemsRef.current = items;
         const prevCount = useRef(0);
+        const dbAddedRef = useRef(null);                   // v68: ids of the cards a database extract has just added
+        const [dbBump, setDbBump] = useState(0);
+        const itemSummary = (it) => {                      // v68: a shut card says what it is waiting for, not just "Working..."
+          if (it.error) return "Needs attention";
+          const j = it.job;
+          if (j) {
+            const ds = Object.values(j.datasets || {});
+            if (j.status === "failed") return "Needs attention";
+            if (j.status === "needs_approval" || ds.some((d) => d.state === "approval")) return "Needs your confirmation";
+            if (ds.some((d) => d.state === "review")) return "Waiting for your review";
+            if (j.status === "done") return "Done";
+          }
+          return it.done ? "Done" : "Working...";
+        };
         const [shutItems, setShutItems] = useState({});   // v58: upload cards can be collapsed; a new one opens and the earlier ones close
         useEffect(() => {
+          const dbIds = dbAddedRef.current;
+          if (dbIds && dbIds.length) {
+            // v68: a database extract adds many cards at once. They arrive shut (each header says what it needs) and a card the person has opened is left alone.
+            setShutItems((s) => { const n = { ...s }; dbIds.forEach((id) => { n[id] = true; }); return n; });
+            return;
+          }
           if (items.length > prevCount.current && items.length > 1) setShutItems((s) => { const n = { ...s }; items.forEach((i, k) => { n[i.id] = k !== 0; }); return n; });
-        }, [items.length]);
+        }, [items.length, dbBump]);
         useEffect(() => {   // a newly dropped file appears right under the toolbar: bring it into view
+          if (dbAddedRef.current && dbAddedRef.current.length) { dbAddedRef.current = null; prevCount.current = items.length; return; }
           if (items.length > prevCount.current) { const el = document.querySelector("[data-testid=onb-toolbar]"); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }
           prevCount.current = items.length;
-        }, [items.length]);
+        }, [items.length, dbBump]);
         const api = (payload) => callBackend(session.url, session.token, payload);
         const [target, setTarget] = useState("");
         const NONE_CLIENT = "__none__";
@@ -5157,12 +5351,19 @@
         const [method, setMethod] = useState("files");
         const addDbJobs = async ({ client, batch, name, toReports: tr, tables }) => {
           const a = apiFor(client); const ids = [];
-          for (const t of tables) {
-            let job = null;
-            try { const r = await a({ action: "job_get", id: t.job_id }); job = r && r.job; } catch (_) { /* the card is skipped */ }
-            if (!job) continue;
+          // v68: fetch every job first, then add all the cards in ONE update. Adding them one by one made the page re-arrange itself every few seconds and shut the card being reviewed.
+          const got = await Promise.all(tables.map(async (t) => { try { const r = await a({ action: "job_get", id: t.job_id }); return { t, job: r && r.job }; } catch (_) { return { t, job: null }; } }));
+          const fresh = [];
+          got.forEach(({ t, job }) => {
+            if (!job) return;
             const id = "f" + ++seq.current; ids.push(id);
-            setItems((p) => [{ id, client, batch: tr ? batch : undefined, name: t.table + " (from " + name + ")", size: 0, stage: "silver", msg: "", datasets: {}, order: [], error: null, done: false, job }, ...p]);
+            fresh.push({ id, client, fromDb: true, batch: tr ? batch : undefined, name: t.table + " (from " + name + ")", size: 0, stage: "silver", msg: "", datasets: {}, order: [], error: null, done: false, job });
+          });
+          if (fresh.length) {
+            dbAddedRef.current = fresh.map((x) => x.id);
+            const names = new Set(fresh.map((x) => x.name + "|" + x.client));
+            setItems((p) => [...fresh.slice().reverse(), ...p.filter((x) => !(x.fromDb && names.has(x.name + "|" + x.client)))]);      // an older card of the same table is replaced, never doubled
+            setDbBump((n) => n + 1);
           }
           if (tr && ids.length) setRuns((p) => [{ id: batch, client, folder: name, kind: "db", total: ids.length, status: "running", msg: "", reports: [], failed: 0 }, ...p]);
         };
@@ -5435,7 +5636,7 @@
                       {it.dsName && <div data-testid="item-dsname" className="text-[11px] text-[#A0A0A0] truncate">Dataset: <b className="text-white">{String(it.dsName).replace(/^silver_/, "")}</b>{it.willUpdate ? (it.aliasUsed ? " · updates the renamed dataset" : " · updates the existing dataset") : " · new dataset"}</div>}</div>
                     <div className="flex items-center gap-3 shrink-0">
                       {it.client && <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#333] text-[#BBB]" data-testid="item-client">client: {it.client}</span>}
-                      {shutItems[it.id] && <span data-testid="item-summary" className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#333] text-[#BBB]">{it.error ? "Needs attention" : it.done ? "Done" : "Working..."}</span>}
+                      {shutItems[it.id] && <span data-testid="item-summary" className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#333] text-[#BBB]">{itemSummary(it)}</span>}
                       {it.size > 0 && <div className="text-[11px] text-[#808080]">{(it.size / 1024).toFixed(0)} KB</div>}
                       <Chevron open={!shutItems[it.id]} label={it.name} testid="item-collapse" onClick={() => setShutItems((s) => ({ ...s, [it.id]: !s[it.id] }))} />
                       <button onClick={() => dismiss(it.id)} data-testid="item-dismiss" aria-label={"Dismiss " + it.name} title="Remove from this list (a running job carries on and stays in History)" className="text-[11px] text-[#A0A0A0] hover:text-white underline">Dismiss</button>
@@ -6273,7 +6474,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v67</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v69</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
