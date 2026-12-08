@@ -1829,6 +1829,7 @@
         bucket: "M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7l2 12c.2 1 2.7 2 6 2s5.8-1 6-2l2-12",
         plug: "M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5",
         swap: "M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7",
+        back: "M19 12H5M11 5l-7 7 7 7",
         onboarding: "M12 3v12M7 10l5 5 5-5M4 20h16",
         auth: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
         moon: "M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z",
@@ -6685,9 +6686,6 @@
                   </div>
                 )}
                 <nav className="p-4 space-y-1">
-                  {onSwitchProduct && <button data-testid="nav-switch-product" title="Switch product" aria-label="Switch product (back to Where would you like to go?)" onClick={onSwitchProduct} className="navbtn w-full text-left flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition">
-                    <Icon name="swap" /><span>Switch product</span>
-                  </button>}
                   <div className="text-[10px] uppercase tracking-wider side-label font-semibold px-2 pt-1 pb-1">User</div>
                   {!isRV && <button data-testid="nav-overview" title="Overview" onClick={() => setActiveTab("overview")} className={navClass("overview", false)}>
                     <Icon name="home" /><span>Overview</span>
@@ -6741,7 +6739,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v75</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v76</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -6760,6 +6758,7 @@
             <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#191919]">
               <header data-testid="page-header" className="min-h-[4rem] border-b border-[#2D2D2D] px-6 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-[#1A1A1A]">
                 <div className="flex items-center space-x-3 min-w-0">
+                  {onSwitchProduct && <button data-testid="header-products" title="Back to Where would you like to go?" aria-label="Products (back to Where would you like to go?)" onClick={onSwitchProduct} className="flex-none border border-[#3D3D3D] rounded-md px-3 h-[34px] inline-flex items-center gap-2 text-xs font-medium text-[#A0A0A0] whitespace-nowrap hover:text-white hover:border-amber-500 bg-[#222222]"><Icon name="back" size={15} /> Products</button>}
                   <h2 data-testid="page-title" className="samm-page-title truncate">{PAGE_TITLES[activeTab] || "SAMM"}</h2>
                   <span data-testid="client-chip" className="text-xs bg-[#2D2D2D] text-amber-500 font-medium px-2.5 py-1 rounded-md border border-[#3D3D3D] whitespace-nowrap">{demo ? "Demo" : cname(acting || identity.tenant_id)}</span>
                   {demo && <SimBadge>Demo mode: simulated</SimBadge>}
@@ -7079,15 +7078,20 @@
       // The MCP portal lives in its own folder (mcp/) and has its own look; here it fills the window and shares SAMM's sign-in.
       function McpHost({ onBack, onChoose }) {
         useState(() => { try { sessionStorage.setItem("sandiso-demo", "1"); } catch (_) { /* optional */ } return 1; });   // the portal opens already signed in
-        const seg = (on) => ({ border: 0, borderRadius: 999, padding: "6px 16px", fontWeight: 700, fontSize: 13, cursor: on ? "default" : "pointer", background: on ? "#73ef96" : "transparent", color: on ? "#12224b" : "#fbf9ff" });
+        const seg = (on) => ({ border: 0, borderRadius: 999, padding: "4px 14px", fontWeight: 700, fontSize: 13, cursor: on ? "default" : "pointer", background: on ? "#73ef96" : "transparent", color: on ? "#12224b" : "#fbf9ff" });
+        const BAR = 44;
         return (
           <div data-testid="mcp-host" style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 30, background: "#fbf9ff" }}>
-            <iframe data-testid="mcp-frame" title="Datore MCP portal" src="mcp/index.html" style={{ border: 0, width: "100%", height: "100%", display: "block" }} />
-            <div data-testid="product-switch" role="group" aria-label="Switch product" style={{ position: "fixed", right: 14, bottom: 14, zIndex: 31, display: "flex", gap: 2, background: "#12224b", border: "1px solid #36456d", borderRadius: 999, padding: 3, boxShadow: "0 4px 14px rgba(18,34,75,.35)" }}>
-              <button type="button" data-testid="mcp-back" onClick={onBack} style={seg(false)}>SAMM</button>
-              <button type="button" data-testid="mcp-current" aria-current="page" disabled style={seg(true)}>MCP</button>
-              <button type="button" data-testid="mcp-choose" title="Back to Where would you like to go?" onClick={onChoose} style={{ ...seg(false), marginLeft: 4, borderLeft: "1px solid #36456d", borderRadius: "0 999px 999px 0", fontWeight: 600 }}>Choose product</button>
+            <div data-testid="mcp-bar" style={{ position: "absolute", top: 0, left: 0, right: 0, height: BAR, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "0 12px", background: "#12224b", borderBottom: "1px solid #36456d" }}>
+              <button type="button" data-testid="mcp-choose" title="Back to Where would you like to go?" aria-label="Products (back to Where would you like to go?)" onClick={onChoose} style={{ height: 30, display: "inline-flex", alignItems: "center", gap: 8, border: "1px solid #36456d", borderRadius: 6, padding: "0 12px", background: "#1b2d5e", color: "#fbf9ff", fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" }}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5M11 5l-7 7 7 7" /></svg> Products
+              </button>
+              <div data-testid="product-switch" role="group" aria-label="Switch product" style={{ display: "flex", gap: 2, background: "#0d1a3d", border: "1px solid #36456d", borderRadius: 999, padding: 3 }}>
+                <button type="button" data-testid="mcp-back" onClick={onBack} style={seg(false)}>SAMM</button>
+                <button type="button" data-testid="mcp-current" aria-current="page" disabled style={seg(true)}>MCP</button>
+              </div>
             </div>
+            <iframe data-testid="mcp-frame" title="Datore MCP portal" src="mcp/index.html" style={{ position: "absolute", top: BAR, left: 0, right: 0, bottom: 0, border: 0, width: "100%", height: "calc(100% - " + BAR + "px)", display: "block" }} />
           </div>
         );
       }
