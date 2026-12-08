@@ -2873,6 +2873,11 @@
         let ctx = null; const subs = new Set(); const emit = () => subs.forEach((f) => f());
         return { get: () => ctx, set: (c) => { ctx = c; emit(); }, clear: (key) => { if (ctx && ctx.key === key) { ctx = null; emit(); } }, sub: (f) => { subs.add(f); return () => subs.delete(f); } };
       })();
+      // v72: the client the Connections / Datasets screen is working on right now (its own client box, or the sidebar one). The dock follows this, never a stale copy.
+      const dockClientStore = (() => {
+        let v = null; const subs = new Set();
+        return { get: () => v, set: (c) => { const n = c || null; if (n !== v) { v = n; subs.forEach((f) => f()); } }, sub: (f) => { subs.add(f); return () => subs.delete(f); } };
+      })();
       function useDockPublish(ctx) {
         const key = ctx ? ctx.key : "";
         const sig = ctx ? JSON.stringify([ctx.key, ctx.title, ctx.subtitle, ctx.dataset, ctx.dbId, ctx.dbKey, ctx.link ? [ctx.link.a, ctx.link.b] : null, ctx.after ? [ctx.after.sig, ctx.after.dirty] : null, ctx.suggested || null, ctx.kind]) : "";
@@ -2926,12 +2931,16 @@
       }
       // v71: the dock is always on once a client has chosen tables. A step that publishes its own table (a database table, a link, a mapping) takes over;
       // otherwise the dock shows the client's most recent table, with a picker to switch, on the Connections and Datasets screens.
-      function DataDock({ session, client, enabled }) {
+      function DataDock({ session, client: sidebarClient, clientNames, enabled }) {
         const [pub, setPub] = useState(dockStore.get());
         useEffect(() => { setPub(dockStore.get()); return dockStore.sub(() => setPub(dockStore.get())); }, []);
+        const [dc, setDc] = useState(dockClientStore.get());
+        useEffect(() => { setDc(dockClientStore.get()); return dockClientStore.sub(() => setDc(dockClientStore.get())); }, []);
+        const client = dc || sidebarClient;
         const [dsList, setDsList] = useState([]);
         const [ambDs, setAmbDs] = useState("");
         const [ambClosed, setAmbClosed] = useState("");
+        useEffect(() => { setDsList([]); setAmbDs(""); }, [client]);
         const tok = session ? session.token : "";
         useEffect(() => { setAmbClosed(""); }, [enabled, client]);
         useEffect(() => {
@@ -2947,7 +2956,7 @@
         const ambKey = client + ":" + dsList.length;
         const ambCtx = (enabled && !pub && curAmb && client && ambClosed !== ambKey)
           ? { key: "ambient:" + client + ":" + curAmb.dataset, kind: "dataset", ambient: true, title: friendlyDs(curAmb.dataset, curAmb.title), subtitle: curAmb.dataset, dataset: curAmb.dataset, defaultView: "silver",
-              api: (payload) => callBackend(session.url, session.token, { ...payload, client }), onClose: () => setAmbClosed(ambKey) }
+              api: Object.assign((payload) => callBackend(session.url, session.token, { ...payload, client }), { __client: client }), onClose: () => setAmbClosed(ambKey) }
           : null;
         const ctx = pub || ambCtx;
         const [collapsed, setCollapsed] = useState(false);
@@ -2977,6 +2986,7 @@
           : [["silver", ctx.after ? "Before · Silver rows" : "Silver · converted rows"], ...(ctx.after ? [["after", "After · with your changes"]] : []), ["bronze", "Bronze · original file"], ["gold", "Gold · business view"]];
         // the step can change under the dock (a link closes, a table is picked): never read a view the new table does not have
         const view = views.some(([id]) => id === viewRaw) ? viewRaw : views[0][0];
+        const dockClientId = (ctx.api && ctx.api.__client) || client; const dockClientName = dockClientId ? ((clientNames || {})[dockClientId] || dockClientId) : "";
         const sugRules = ctx.after ? (ctx.after.rules || []).filter((r) => r.status === "suggested") : [];
         const payloadRules = () => (ctx.after.rules || []).map((r) => (withSug && r.status === "suggested" ? { ...r, status: "active" } : r));
         const loader = (n) => {
@@ -3008,6 +3018,7 @@
           <div data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: collapsed ? 40 : h }}>
             {!collapsed && <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
+              {dockClientName && <><span className="text-[#808080]">Client:</span><b data-testid="dock-client" className="text-amber-300">{dockClientName}</b></>}
               <span className="text-[#808080]">Table:</span>
               {ctx.ambient && dsList.length > 1
                 ? <select data-testid="dock-table-pick" aria-label="Choose the table to show" value={ctx.dataset} onChange={(e) => setAmbDs(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[260px]">{dsList.map((d) => <option key={d.dataset} value={d.dataset}>{friendlyDs(d.dataset, d.title)}</option>)}</select>
@@ -3681,6 +3692,8 @@
         const [openData, setOpenData] = useState(null);
         const [openMap, setOpenMap] = useState(null);
         const [busy, setBusy] = useState("");
+        const odRow = openData ? (rows || []).find((d) => d.dataset === openData) : null;
+        useDockPublish(openData ? { key: "silver:" + openData, kind: "dataset", title: friendlyDs(openData, odRow && odRow.title), subtitle: openData, dataset: openData, api, defaultView: "silver", onClose: () => setOpenData(null) } : null);
         const [note, setNote] = useState("");
         const load = async () => { try { const r = await api({ action: "datasets" }); setRows(r.datasets || []); setHidden(r.hidden || []); setErr(null); } catch (e) { setErr(e); } };
         useEffect(() => { load(); }, [tick]);
@@ -3711,12 +3724,11 @@
                         <span className="font-mono text-amber-400" title={d.dataset}>{d.title || friendlyDs(d.dataset)}</span>
                         <span className="text-[#808080]">{kindLine(d)} · updated {String(d.updated || "").slice(0, 10)}</span>
                         <span className={d.view ? "text-green-300" : "text-amber-300"}>{d.view ? "Gold view ready" : "No Gold view yet"}</span>
-                        <button data-testid="silver-view" onClick={() => { setOpenMap(null); setOpenData(openData === d.dataset ? null : d.dataset); }} className="underline text-amber-400 hover:text-amber-300">{openData === d.dataset ? "Hide data" : "View data"}</button>
+                        <button data-testid="silver-view" onClick={() => { setOpenMap(null); setOpenData(openData === d.dataset ? null : d.dataset); }} className="underline text-amber-400 hover:text-amber-300">{openData === d.dataset ? "Showing below ▼" : "View data"}</button>
                         <button data-testid="silver-map" onClick={() => { setOpenData(null); setOpenMap(openMap === d.dataset ? null : d.dataset); }} className="underline text-amber-400 hover:text-amber-300">{openMap === d.dataset ? "Close" : "Check how columns are matched"}</button>
                         {!d.view && <button data-testid="silver-build" disabled={busy === d.dataset} onClick={() => buildGold(d)} className="underline text-amber-400 hover:text-amber-300 disabled:opacity-50">{busy === d.dataset ? "Building..." : "Build Gold view"}</button>}
                       </div>
                       {d.made_of && d.made_of.files.length > 0 && (d.kind === "combined" || d.kind === "list") && <div data-testid="silver-made-of" className="text-[11px] text-[#808080]">{d.kind === "list" ? "Built from: " : "Files in it: "}{d.made_of.files.map((x) => x.title).join(", ")}</div>}
-                      {openData === d.dataset && <DataViewer api={api} dataset={d.dataset} view={d.view} initial="silver" />}
                       {openMap === d.dataset && <MappingEditor key={d.dataset} dataset={d.dataset} api={api} onAsk={onAsk} onClose={() => setOpenMap(null)} onBuilt={() => load()} />}
                       {["engineer", "admin", "system_admin"].includes(window.__sammRole) && <DatasetAdvanced api={api} dataset={d.dataset} layer="silver" title={d.title} />}
                     </div>
@@ -5417,7 +5429,8 @@
           setTimeout(() => { const el = document.querySelector("[data-testid=onb-stepper]"); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 50);
         };
         const dbPhase = (p) => { setPhase((cur) => (cur === "connect" || cur === "tables" ? p : cur)); setReached((r) => Math.max(r, WIZ_ORDER.indexOf(p))); };
-        useEffect(() => { setPhase("connect"); setReached(0); }, [acting]);
+        useEffect(() => { setPhase("connect"); setReached(0); setTarget(""); }, [acting]);   // v72: changing the client in the sidebar also resets this screen's own client box, so the two never disagree
+
         const [newClient, setNewClient] = useState({ name: "", busy: false, err: null });
         // Each upload is tied to the client it was started under, so switching client never breaks a running job.
         const apiFor = (client) => { const f = (payload) => callBackend(session.url, session.token, client ? { ...payload, client } : payload); f.__client = client; return f; };
@@ -5635,6 +5648,10 @@
         const wizWaiting = wizDs.some((d) => d.state === "approval");
         const wizReady = wizDs.length > 0 && !wizLive && !wizWaiting;
         const wizLabel = (clientNames || {})[wizClient] || wizClient || "";
+        // v72: the data dock works on the client this screen is on: Connections uses its client box, Datasets uses the client it was opened for (or the sidebar one)
+        const dockClientNow = mode === "datasets" ? ((tab === "links" && dsClient) || acting || "") : (wizClient || "");
+        useEffect(() => { dockClientStore.set(dockClientNow); }, [dockClientNow]);
+        useEffect(() => () => dockClientStore.set(null), []);
         const srcVisible = phase === "connect" || phase === "tables";
         const badge = (st) => {
           const c = { auto: "bg-green-900 text-green-200", review: "bg-amber-900 text-amber-200", saved: "bg-blue-900 text-blue-200", new: "bg-[#333] text-[#BBB]", duplicate: "bg-[#333] text-[#BBB]", skip: "bg-[#333] text-[#777]" }[st] || "bg-[#333] text-[#BBB]";
@@ -6662,7 +6679,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v71</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v72</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -6816,7 +6833,7 @@
                   )
                 )}
               </div>
-              <DataDock session={session} client={acting || identity.tenant_id} enabled={!demo && (activeTab === "connections" || activeTab === "datasets")} />
+              <DataDock session={session} client={acting || identity.tenant_id} clientNames={clientNames} enabled={!demo && (activeTab === "connections" || activeTab === "datasets")} />
             </div>
 
             {panelVisible && (
