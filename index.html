@@ -2302,6 +2302,18 @@
         const [mapPage, setMapPage] = useState(0);
         const [onlyReview, setOnlyReview] = useState(false);
         const initial = useRef("");
+        // v70: the data dock follows this table. "After" is built from what is on the screen now, so you see the effect before you approve.
+        const dockCtx = (() => {
+          if (!pm) return null;
+          const mapping = {}; pm.rows.forEach((r) => { if (r.status !== "skip") mapping[r.name] = (edits[r.name] || "").trim() || null; });
+          const rl = rules.map(({ description, ...rest }) => rest);
+          return {
+            key: "map:" + dataset, kind: "dataset", title: friendlyDs(dataset), subtitle: dataset, dataset, api, defaultView: "silver",
+            after: { mapping, rules: rl, hide, sig: JSON.stringify([mapping, rl, hide]), dirty: JSON.stringify([edits, rules, hide]) !== initial.current },
+            suggested: { source: pm.rows.filter((r) => r.status === "review" && r.target).map((r) => r.name), target: rules.filter((r) => r.status === "suggested" && r.name).map((r) => r.name) },
+          };
+        })();
+        useDockPublish(dockCtx);
         useEffect(() => { if (layout !== "steps") return; const k = { data: "clean_text", business: "range", calc: "derive" }[sub]; if (k) setNr((p) => ({ ...p, kind: k })); }, [sub, layout]);
 
         useEffect(() => {
@@ -2493,7 +2505,6 @@
           return (
             <div className="border border-[#2D2D2D] rounded-xl p-4 space-y-3 bg-[#1B1B1B]" data-testid="mapping-editor" data-layout="steps">
               <div className="text-[11px] text-[#808080]">{pm.view_exists ? "Existing Gold view " + pm.view : "New Gold view " + pm.view} · about {pm.estimated_rows} rows · {pm.rows.length} fields</div>
-              <PreviewToggle api={api} dataset={dataset} testid="map-preview" label="Preview the data (Silver rows)" />
               {locked && <div data-testid="editor-locked" className="text-xs text-amber-300 bg-[#241E10] border border-amber-800 rounded p-2">You can look at this view but not change it. Only its owner ({pm.owner}) or an administrator can.</div>}
               <div data-testid="sub-steps" className="flex flex-wrap gap-1.5">
                 {SUBS.map(([id, label, n], k) => (
@@ -2619,7 +2630,6 @@
               </div>
               {onClose && <button onClick={onClose} className="text-xs text-[#A0A0A0] hover:text-white underline">Close</button>}
             </div>
-            <PreviewToggle api={api} dataset={dataset} testid="map-preview" label="Preview the data (Silver rows)" />
             {locked && <div data-testid="editor-locked" className="text-xs text-amber-300 bg-[#241E10] border border-amber-800 rounded p-2">You can look at this view but not change it. Only its owner ({pm.owner}) or an administrator can.</div>}
             <div className="flex gap-1 border-b border-[#2D2D2D]">{tabBtn("map", "Field mapping")}{tabBtn("rules", "Rules (" + active + " active)")}</div>
 
@@ -2793,18 +2803,18 @@
       }
       // v69: ONE preview used at every step of the data life (source database, Bronze, Silver, mapping, links, Gold, reports).
       // It opens with 50 rows; "Show more rows" asks for 150, then 500. Search, column hide/show and sticky headers work the same everywhere.
-      function RowsPreview({ load, highlight, testid, metaTestid, errorTestid, resetKey, title }) {
+      function RowsPreview({ load, highlight, testid, metaTestid, errorTestid, resetKey, title, tags, rowClass, onLoaded, hideCols, fill }) {
         const tid = testid || "rows-preview";
         const [limit, setLimit] = useState(50);
         const [res, setRes] = useState(null);
         const [err, setErr] = useState(null);
         const [busy, setBusy] = useState(false);
         const [q, setQ] = useState("");
-        const [hidden, setHidden] = useState({});
+        const [hidden, setHidden] = useState(() => { const h = {}; (hideCols || []).forEach((c) => { h[c] = true; }); return h; });
         const [pick, setPick] = useState(false);
         useEffect(() => {
           let stop = false; setBusy(true); setErr(null);
-          Promise.resolve().then(() => load(limit)).then((r) => { if (!stop) setRes(r); }).catch((e) => { if (!stop) setErr(e); }).finally(() => { if (!stop) setBusy(false); });
+          Promise.resolve().then(() => load(limit)).then((r) => { if (!stop) { setRes(r); if (onLoaded) onLoaded(r); } }).catch((e) => { if (!stop) setErr(e); }).finally(() => { if (!stop) setBusy(false); });
           return () => { stop = true; };
         }, [limit, resetKey]);
         const cols = res ? (res.columns && res.columns.length ? res.columns : Object.keys((res.rows || [])[0] || {})) : [];
@@ -2813,6 +2823,9 @@
         const rows = res ? (res.rows || []).filter((r) => !needle || cols.some((c) => String(r[c] == null ? "" : r[c]).toLowerCase().includes(needle))) : [];
         const got = res ? (res.rows || []).length : 0;
         const more = res && got >= limit && limit < 500 && (res.total == null || res.total > got);
+        const hl = typeof highlight === "function" ? highlight(res) : highlight;
+        const isHl = (c) => (Array.isArray(hl) ? hl.includes(c) : hl === c);
+        const tg = (typeof tags === "function" ? tags(res) : tags) || {};
         return (
           <div data-testid={tid} className="border border-[#2D2D2D] rounded-lg p-2 bg-[#1B1B1B] space-y-2 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -2838,15 +2851,161 @@
                 {rows.length === 0
                   ? <div className="text-xs text-[#808080]">{got ? "No rows match your search." : "No rows to show."}</div>
                   : (
-                    <div className="overflow-auto max-h-80 border border-[#2D2D2D] rounded-lg">
+                    <div className={"overflow-auto border border-[#2D2D2D] rounded-lg " + (fill ? "" : "max-h-80")}>
                       <table className="w-full text-[11px] font-mono">
-                        <thead><tr>{shown.map((c) => <th key={c} data-testid={highlight === c ? tid + "-hl" : undefined} className={"text-left px-2 py-1 sticky top-0 whitespace-nowrap " + (highlight === c ? "text-black bg-amber-400" : "text-amber-400 bg-[#1D1D1D]")}>{c}</th>)}</tr></thead>
-                        <tbody>{rows.map((r, i) => <tr key={i} className="border-t border-[#2D2D2D]">{shown.map((c) => <td key={c} className={"px-2 py-1 whitespace-nowrap max-w-[220px] truncate " + (highlight === c ? "bg-amber-500/10 text-amber-100" : "text-[#D0D0D0]")} title={String(r[c] == null ? "" : r[c])}>{String(r[c] == null ? "" : r[c])}</td>)}</tr>)}</tbody>
+                        <thead><tr>{shown.map((c) => (
+                          <th key={c} data-testid={isHl(c) ? tid + "-hl" : undefined} className={"text-left px-2 py-1 sticky top-0 whitespace-nowrap " + (isHl(c) ? "text-black bg-amber-400" : "text-amber-400 bg-[#1D1D1D]")}>
+                            {c}{tg[c] && <span data-testid={tg[c].suggested ? "tag-suggested" : "tag-" + String(tg[c].text).toLowerCase().replace(/[^a-z]+/g, "-")} className={"ml-1.5 align-middle text-[9px] font-sans font-semibold px-1.5 py-0.5 rounded " + (tg[c].suggested ? "border border-dashed border-amber-300 text-amber-200 bg-amber-500/10" : "bg-[#2D3A5A] text-[#BFD0FF]")}>{tg[c].text}</span>}
+                          </th>))}</tr></thead>
+                        <tbody>{rows.map((r, i) => <tr key={i} className={"border-t border-[#2D2D2D] " + ((rowClass && rowClass(r)) || "")}>{shown.map((c) => <td key={c} className={"px-2 py-1 whitespace-nowrap max-w-[220px] truncate " + (isHl(c) ? "bg-amber-500/10 text-amber-100" : "text-[#D0D0D0]")} title={String(r[c] == null ? "" : r[c])}>{String(r[c] == null ? "" : r[c])}</td>)}</tr>)}</tbody>
                       </table>
                     </div>
                   )}
                 {more && <button data-testid={tid + "-more"} disabled={busy} onClick={() => setLimit(limit < 150 ? 150 : 500)} className="text-[11px] underline text-amber-300 hover:text-amber-200 disabled:opacity-50">Show more rows</button>}
               </>
+            )}
+          </div>
+        );
+      }
+      // v70: the data dock. One panel pinned to the bottom of the page; the step you are on tells it which table to show.
+      // The step publishes a description (dockStore.set through useDockPublish) and the dock does the reading, so the data never reloads when you move between cards.
+      const dockStore = (() => {
+        let ctx = null; const subs = new Set(); const emit = () => subs.forEach((f) => f());
+        return { get: () => ctx, set: (c) => { ctx = c; emit(); }, clear: (key) => { if (ctx && ctx.key === key) { ctx = null; emit(); } }, sub: (f) => { subs.add(f); return () => subs.delete(f); } };
+      })();
+      function useDockPublish(ctx) {
+        const key = ctx ? ctx.key : "";
+        const sig = ctx ? JSON.stringify([ctx.key, ctx.title, ctx.subtitle, ctx.dataset, ctx.dbId, ctx.dbKey, ctx.link ? [ctx.link.a, ctx.link.b] : null, ctx.after ? [ctx.after.sig, ctx.after.dirty] : null, ctx.suggested || null, ctx.kind]) : "";
+        useEffect(() => { if (ctx) dockStore.set(ctx); }, [sig]);
+        useEffect(() => () => { if (key) dockStore.clear(key); }, [key]);
+      }
+      function statsFromRows(cols, rows) {
+        return cols.map((c) => {
+          const vals = rows.map((r) => (r[c] == null ? "" : String(r[c]))); const filled = vals.filter((v) => v !== "");
+          const nums = filled.map((v) => Number(v)); const allNum = filled.length > 0 && nums.every((n) => Number.isFinite(n));
+          const sorted = allNum ? nums.slice().sort((a, b) => a - b) : filled.slice().sort();
+          return { name: c, type: allNum ? "number" : "text", filled_pct: vals.length ? Math.round(100 * filled.length / vals.length) : 0, distinct: new Set(filled).size, min: sorted.length ? sorted[0] : null, max: sorted.length ? sorted[sorted.length - 1] : null };
+        });
+      }
+      function DockStats({ ctx, view, last }) {
+        const [res, setRes] = useState(null); const [err, setErr] = useState(null); const [busy, setBusy] = useState(false);
+        const layer = view === "gold" || view === "a" || view === "b" ? "gold" : view === "bronze" ? "bronze" : (view === "silver" || view === "after") ? "silver" : null;
+        const ds = view === "a" || view === "b" ? ctx.link[view].dataset : ctx.dataset;
+        useEffect(() => {
+          setRes(null); setErr(null);
+          if (!layer) return undefined;
+          let stop = false; setBusy(true);
+          ctx.api({ action: "data_stats", dataset: ds, layer }).then((r) => { if (!stop) setRes(r); }).catch((e) => { if (!stop) setErr(e); }).finally(() => { if (!stop) setBusy(false); });
+          return () => { stop = true; };
+        }, [ctx.key, view]);
+        let cols = null, note = "";
+        if (!layer) { if (last) { const names = last.columns && last.columns.length ? last.columns : Object.keys((last.rows || [])[0] || {}); cols = statsFromRows(names, last.rows || []); note = "Worked out from the " + (last.rows || []).length + " rows shown."; } }
+        else if (res) { cols = res.columns || []; note = res.note || ""; }
+        return (
+          <div data-testid="dock-stats" className="space-y-2">
+            {busy && <div className="text-[11px] text-[#808080]">Working out the statistics...</div>}
+            {err && <div className="text-xs text-amber-200">{err.message || "Could not work out the statistics."}</div>}
+            {note && <div data-testid="dock-stats-note" className="text-[11px] text-[#A0A0A0]">{note}{res && res.total != null ? " · " + Number(res.total).toLocaleString() + " rows" : ""}</div>}
+            {cols && cols.length > 0 && (
+              <div className="overflow-auto border border-[#2D2D2D] rounded-lg">
+                <table className="w-full text-[11px] font-mono">
+                  <thead><tr>{["Column", "Type", "Filled", "Distinct", "Lowest", "Highest"].map((h) => <th key={h} className="text-left px-2 py-1 text-amber-400 bg-[#1D1D1D] sticky top-0 whitespace-nowrap">{h}</th>)}</tr></thead>
+                  <tbody>{cols.map((c) => (
+                    <tr key={c.name} data-testid="dock-stats-row" className="border-t border-[#2D2D2D] text-[#D0D0D0]">
+                      <td className="px-2 py-1 text-white whitespace-nowrap">{c.name}</td><td className="px-2 py-1">{c.type || ""}</td>
+                      <td className="px-2 py-1 whitespace-nowrap"><span className="inline-block w-16 h-1.5 bg-[#2D2D2D] rounded mr-2 align-middle"><span className="block h-1.5 bg-green-600 rounded" style={{ width: (c.filled_pct || 0) + "%" }} /></span>{c.filled_pct == null ? "" : c.filled_pct + "%"}</td>
+                      <td className="px-2 py-1">{c.distinct == null ? "" : (c.distinct > 50 && res && res.layer === "silver" ? "50+" : c.distinct)}</td>
+                      <td className="px-2 py-1 max-w-[160px] truncate">{c.min == null ? "" : String(c.min)}</td><td className="px-2 py-1 max-w-[160px] truncate">{c.max == null ? "" : String(c.max)}</td>
+                    </tr>))}</tbody>
+                </table>
+              </div>
+            )}
+            {!busy && !err && !(cols && cols.length) && !note && <div className="text-xs text-[#808080]">No statistics to show.</div>}
+          </div>
+        );
+      }
+      function DataDock() {
+        const [ctx, setCtx] = useState(dockStore.get());
+        useEffect(() => { setCtx(dockStore.get()); return dockStore.sub(() => setCtx(dockStore.get())); }, []);
+        const [collapsed, setCollapsed] = useState(false);
+        const [h, setH] = useState(() => { try { const v = Number(localStorage.getItem("samm-dock-h")); if (v >= 160) return v; } catch (_) { /* no storage */ } return Math.round((window.innerHeight || 800) * 0.4); });
+        const hRef = useRef(h); hRef.current = h;
+        const [view, setView] = useState("");
+        const [sub, setSub] = useState("preview");
+        const [last, setLast] = useState(null);
+        const [debounced, setDebounced] = useState("");
+        const [withSug, setWithSug] = useState(true);
+        const autoAfter = useRef({});
+        const key = ctx ? ctx.key : "";
+        useEffect(() => { if (!ctx) return; setView(ctx.defaultView || (ctx.kind === "db" ? "source" : ctx.kind === "link" ? "linked" : "silver")); setSub("preview"); setLast(null); }, [key]);
+        const dirty = !!(ctx && ctx.after && ctx.after.dirty);
+        useEffect(() => { if (dirty && key && !autoAfter.current[key]) { autoAfter.current[key] = true; setView("after"); } }, [dirty, key]);
+        const sig = ctx && ctx.after ? ctx.after.sig + "|" + withSug : "";
+        useEffect(() => { const t = setTimeout(() => setDebounced(sig), 600); return () => clearTimeout(t); }, [sig]);
+        if (!ctx) return null;
+        const startDrag = (e) => {
+          e.preventDefault(); const sy = e.clientY, sh = hRef.current;
+          const move = (ev) => setH(Math.max(160, Math.min(Math.round((window.innerHeight || 800) * 0.8), sh + (sy - ev.clientY))));
+          const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); try { localStorage.setItem("samm-dock-h", String(hRef.current)); } catch (_) { /* no storage */ } };
+          window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+        };
+        const views = ctx.kind === "db" ? [["source", "Rows from the database"]]
+          : ctx.kind === "link" ? [["a", (ctx.link.aLabel || "Table A")], ["b", (ctx.link.bLabel || "Table B")], ["linked", "Linked result"]]
+          : [["silver", ctx.after ? "Before · Silver rows" : "Silver · converted rows"], ...(ctx.after ? [["after", "After · with your changes"]] : []), ["bronze", "Bronze · original file"], ["gold", "Gold · business view"]];
+        const sugRules = ctx.after ? (ctx.after.rules || []).filter((r) => r.status === "suggested") : [];
+        const payloadRules = () => (ctx.after.rules || []).map((r) => (withSug && r.status === "suggested" ? { ...r, status: "active" } : r));
+        const loader = (n) => {
+          const api = ctx.api;
+          if (view === "source") return api({ action: "db_peek", id: ctx.dbId, key: ctx.dbKey, limit: n });
+          if (view === "a" || view === "b") return api({ action: "data_peek", dataset: ctx.link[view].dataset, layer: "gold", limit: n });
+          if (view === "linked") return api({ action: "links_preview", a: ctx.link.a, b: ctx.link.b, limit: Math.min(n, 200) });
+          if (view === "after") return api({ action: "preview_changes", dataset: ctx.dataset, mapping: ctx.after.mapping, rules: payloadRules(), hide_failed: ctx.after.hide, limit: Math.min(n, 100) });
+          return api({ action: "data_peek", dataset: ctx.dataset, layer: view, limit: n });
+        };
+        const sg = ctx.suggested || {}; const sgSource = new Set(sg.source || []), sgTarget = new Set(sg.target || []);
+        const tagsFor = (res) => {
+          const t = {};
+          if (view === "after") {
+            (sg.target || []).forEach((n) => { if (withSug) t[n] = { text: "Suggested", suggested: true }; });
+            ((res && res.meta) || []).forEach((m) => {
+              if (m.source === "calculated" || m.source === "added field") t[m.name] = { text: sgTarget.has(m.name) ? "Suggested · new" : "New", suggested: sgTarget.has(m.name) };
+              else if (m.source === "data quality") t[m.name] = { text: "Rule flags", suggested: false };
+              else if (m.source !== m.name && !["partition", "file path"].includes(m.source)) t[m.name] = { text: "was " + m.source, suggested: sgSource.has(m.source) };
+            });
+          } else { [...sgSource, ...sgTarget].forEach((n) => { t[n] = { text: "Suggested", suggested: true }; }); }
+          return t;
+        };
+        const meta = last ? (last.total != null ? Number(last.total).toLocaleString() + " rows" : "") + " · " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) + " columns" : "";
+        const hlFn = (res) => (view === "a" ? ctx.link.a.column : view === "b" ? ctx.link.b.column : view === "linked" && res ? [res.a_key, res.b_key] : null);
+        const rowCls = (r) => (view === "after" && r.dq_flags ? "bg-red-900/20" : view === "linked" && r.link_status === "no match" ? "bg-red-900/20" : view === "linked" && r.link_status === "blank" ? "opacity-60" : "");
+        const bt = (on) => "px-2 py-1 rounded border text-[11px] " + (on ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white");
+        return (
+          <div data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: collapsed ? 40 : h }}>
+            {!collapsed && <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
+              <span className="text-[#808080]">Table</span><b data-testid="dock-title" className="text-white">{ctx.title}</b>
+              {ctx.subtitle && <span className="font-mono text-[#808080] truncate max-w-[40%]">{ctx.subtitle}</span>}
+              <span data-testid="dock-summary" className="text-[#A0A0A0]">{meta}</span>
+              <span className="flex-1" />
+              <button data-testid="dock-collapse" onClick={() => setCollapsed(!collapsed)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded">{collapsed ? "Show the data ▲" : "Hide ▼"}</button>
+              {ctx.onClose && <button data-testid="dock-close" onClick={() => { const c = ctx; dockStore.clear(c.key); c.onClose(); }} aria-label="Close the data panel" className="border border-[#3D3D3D] hover:border-red-700 text-white px-2 py-0.5 rounded">✕</button>}
+            </div>
+            {!collapsed && (
+              <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {views.map(([id, label]) => (
+                    <button key={id} data-testid={"dock-view-" + id} aria-pressed={view === id} onClick={() => setView(id)} className={bt(view === id)}>{label}{id === "after" && dirty ? <span data-testid="dock-dirty" className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-amber-400 align-middle" title="You have changes that are not approved yet" /> : null}</button>
+                  ))}
+                  <span className="mx-1 text-[#3D3D3D]">|</span>
+                  <button data-testid="dock-sub-preview" aria-pressed={sub === "preview"} onClick={() => setSub("preview")} className={bt(sub === "preview")}>Preview</button>
+                  <button data-testid="dock-sub-stats" aria-pressed={sub === "stats"} onClick={() => setSub("stats")} className={bt(sub === "stats")}>Statistics</button>
+                  {view === "after" && sugRules.length > 0 && <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0] ml-2"><input data-testid="dock-with-suggested" type="checkbox" checked={withSug} onChange={(e) => setWithSug(e.target.checked)} /> Include SAMM's {sugRules.length} suggested field(s) / rule(s)</label>}
+                </div>
+                {(view === "after" || view === "linked") && sub === "preview" && <div data-testid="dock-preview-banner" className="text-[11px] text-amber-200 bg-[#241E10] border border-amber-800 rounded px-2 py-1">{view === "after" ? "Preview only: nothing is saved until you press Approve. Changed fields are tagged, and rows that break a rule are shaded red." : "Preview only: nothing is linked until you approve. Rows with no match in the other table are shaded red."}</div>}
+                {sub === "preview"
+                  ? <RowsPreview key={key + "|" + view} testid="dock" fill resetKey={view === "after" ? debounced : ""} load={loader} highlight={hlFn} tags={tagsFor} rowClass={rowCls} hideCols={view === "after" ? ["tenant_id", "dataset", "source_file"] : []} onLoaded={setLast} />
+                  : <DockStats key={key + "|" + view} ctx={ctx} view={view} last={last} />}
+              </div>
             )}
           </div>
         );
@@ -3282,7 +3441,8 @@
         const [gone, setGone] = useState(false);
         const [choice, setChoice] = useState({});
         const [editing, setEditing] = useState(null);
-        const [peekDs, setPeekDs] = useState(null);        // v69: the table whose rows are being previewed
+        const [peekDs, setPeekDs] = useState(null);        // v69: the table whose rows are being previewed (v70: shown in the data dock)
+        useDockPublish(peekDs ? { key: "job:" + peekDs, kind: "dataset", title: friendlyDs(peekDs), subtitle: peekDs, dataset: peekDs, api, defaultView: "silver", onClose: () => setPeekDs(null) } : null);
         const notified = useRef(false);
         useEffect(() => {
           if (!live || gone) return undefined;
@@ -3337,11 +3497,10 @@
                 <span className="text-[#A0A0A0]">{d.state}</span>
                 {d.view && <span data-testid="gold-pointer" className="text-green-300" title={d.view}>Gold view: {titleOf(d.view) || friendlyDs(ds)} (see the Gold views tab)</span>}
                 {d.state === "review" && <button data-testid={"job-edit-" + ds} onClick={() => setEditing(editing === ds ? null : ds)} className="underline text-amber-400 hover:text-amber-300">Review mapping & rules</button>}
-                {["review", "approval", "done"].includes(d.state) && !d.error && <button data-testid={"job-preview-" + ds} onClick={() => setPeekDs(peekDs === ds ? null : ds)} className="underline text-[#C0C0C0] hover:text-amber-300">{peekDs === ds ? "Hide the data" : "Preview the data"}</button>}
+                {["review", "approval", "done"].includes(d.state) && !d.error && <button data-testid={"job-preview-" + ds} onClick={() => setPeekDs(peekDs === ds ? null : ds)} className="underline text-[#C0C0C0] hover:text-amber-300">{peekDs === ds ? "Showing below ▼" : "Preview the data"}</button>}
                 {d.error && <span className="text-red-300">{d.error}</span>}
               </div>
               {d.view && <DatasetTools api={api} dataset={ds} view={d.view} onAsk={onAsk} layer="bronze" />}
-              {peekDs === ds && <DataViewer api={api} dataset={ds} view={d.view} initial="silver" />}
               </div>
             ))}
             {!live && ["engineer", "admin", "system_admin"].includes(window.__sammRole) && <BronzeDelete api={api} job={job} onGone={() => setTimeout(() => onDismiss && onDismiss(), 1500)} />}
@@ -3779,11 +3938,18 @@
       }
 
       function LinksPanel({ api, role, tableLabel, focus }) {
-        const [lpv, setLpv] = useState({});        // v69: link cards whose two sides are being previewed
+        const [lpvId, setLpvId] = useState(null);        // v69: the link whose two sides are being previewed (v70: shown in the data dock)
         const [open, setOpen] = useState(false);
         const [busy, setBusy] = useState("");
         const [err, setErr] = useState(null);
         const [data, setData] = useState(null);
+        const lpv = lpvId && data ? (data.candidates || []).find((x) => x.id === lpvId) : null;
+        useDockPublish(lpv ? {
+          key: "link:" + lpv.id, kind: "link", title: String(lpv.a_label || lpv.a.dataset) + " ↔ " + String(lpv.b_label || lpv.b.dataset), subtitle: lpv.a.column + " ↔ " + lpv.b.column, api, defaultView: "linked",
+          link: { a: { dataset: lpv.a.dataset, column: lpv.a.column }, b: { dataset: lpv.b.dataset, column: lpv.b.column }, aLabel: String(lpv.a_label || lpv.a.dataset), bLabel: String(lpv.b_label || lpv.b.dataset) },
+          suggested: { source: lpv.status === "approved" ? [] : [lpv.a.column, lpv.b.column, "a_" + lpv.a.column, "b_" + lpv.b.column], target: [] },
+          onClose: () => setLpvId(null),
+        } : null);
         const [prog, setProg] = useState("");
         const [autoNote, setAutoNote] = useState("");
         const [chain, setChain] = useState(null);       // { levels: [dataset], labels: [..] }
@@ -4014,12 +4180,6 @@
                         <span data-testid="link-status" className={"ml-auto px-2 py-0.5 rounded-full border text-[10px] " + (c.status === "approved" ? "border-green-700 text-green-300" : c.status === "rejected" ? "border-red-800 text-red-300" : "border-[#3D3D3D] text-[#A0A0A0]")}>{c.status === "new" ? "not checked" : c.status}</span>
                       </div>
                       {showDet && <LinkStats link={{ ...link, stats: c.stats || link.stats }} bare />}
-                      {lpv[c.id] && (
-                        <div data-testid="link-preview-panel" className="grid grid-cols-1 xl:grid-cols-2 gap-2 mt-2">
-                          <RowsPreview testid="link-peek-a" title={nice(c.a_label) + " · " + c.a.column} highlight={c.a.column} load={(n) => api({ action: "data_peek", dataset: c.a.dataset, layer: "gold", limit: n })} />
-                          <RowsPreview testid="link-peek-b" title={nice(c.b_label) + " · " + c.b.column} highlight={c.b.column} load={(n) => api({ action: "data_peek", dataset: c.b.dataset, layer: "gold", limit: n })} />
-                        </div>
-                      )}
                       <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
                         <button data-testid="link-check" disabled={busy === c.id} onClick={() => check(c)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded disabled:opacity-50">{c.stats ? "Check again" : "Check"}</button>
                         {c.stats && c.status !== "approved" && (c.stats.usable
@@ -4027,7 +4187,7 @@
                           : <span data-testid="link-cannot" className="text-[11px] text-[#A0A0A0]">Cannot be approved: {c.stats.relation === "many-to-many" ? "both columns repeat values, so joining would multiply rows. Link through a table that has one row per value." : "no values match."}</span>)}
                         {c.status === "approved" && (link.auto || c.auto) && <span data-testid="link-auto" className="text-[11px] text-green-300">Approved automatically</span>}
                         {c.stats && c.status !== "rejected" && <button data-testid="link-reject" disabled={busy === c.id} onClick={() => decide(c, "reject")} className="border border-red-800 text-red-300 hover:bg-red-900/30 px-2 py-0.5 rounded disabled:opacity-50">Reject</button>}
-                        <button data-testid="link-preview" onClick={() => setLpv((m) => ({ ...m, [c.id]: !m[c.id] }))} className="border border-[#3D3D3D] hover:border-amber-500 text-[#E0E0E0] px-2 py-0.5 rounded">{lpv[c.id] ? "Hide the data" : "Preview both sides"}</button>
+                        <button data-testid="link-preview" onClick={() => setLpvId(lpvId === c.id ? null : c.id)} className="border border-[#3D3D3D] hover:border-amber-500 text-[#E0E0E0] px-2 py-0.5 rounded">{lpvId === c.id ? "Showing below ▼" : "Preview both sides"}</button>
                         {done && st && <button data-testid="link-details" onClick={() => setDet((d) => ({ ...d, [c.id]: !d[c.id] }))} className="underline text-[11px] text-[#808080] hover:text-amber-300">{det[c.id] ? "Hide details" : "Details"}</button>}
                       </div>
                     </div>
@@ -4295,7 +4455,8 @@
         const [all, setAll] = useState(null);                 // v68: every saved connection of every client this person may see
         const [tryErr, setTryErr] = useState(null);           // v68: result of "Test connection" inside the form
         const [tryOk, setTryOk] = useState("");
-        const [peekKey, setPeekKey] = useState(null);         // v69: the database table whose first rows are being previewed
+        const [peekKey, setPeekKey] = useState(null);         // v69: the database table whose first rows are being previewed (v70: shown in the data dock)
+        useDockPublish(sel && peekKey ? { key: "db:" + sel.id + ":" + peekKey, kind: "db", title: peekKey, subtitle: sel.name, api, dbId: sel.id, dbKey: peekKey, onClose: () => setPeekKey(null) } : null);
         const [removing, setRemoving] = useState(null);       // v68: a connection being removed (confirmed by typing delete)
         const [typedDel, setTypedDel] = useState("");
         const off = new Date().getTimezoneOffset() / 60;              // local -> UTC hours
@@ -4547,13 +4708,12 @@
                       <span className="text-white font-mono">{x.key}</span>
                       <span className="text-[#808080]">{x.kind === "view" ? "view · " : ""}{x.rows != null ? Number(x.rows).toLocaleString() + " rows · " : ""}{x.columns} columns{x.left_out ? " (" + x.left_out + " skipped: not data)" : ""}</span>
                       <span className="flex-1" />
-                      {x.readable && <button data-testid="db-preview" onClick={() => setPeekKey(peekKey === x.key ? null : x.key)} className="underline text-[#C0C0C0] hover:text-amber-300">{peekKey === x.key ? "Hide the rows" : "Preview the rows"}</button>}
+                      {x.readable && <button data-testid="db-preview" onClick={() => setPeekKey(peekKey === x.key ? null : x.key)} className="underline text-[#C0C0C0] hover:text-amber-300">{peekKey === x.key ? "Showing below ▼" : "Preview the rows"}</button>}
                       {x.incremental && (
                         <label className="flex items-center gap-1 text-[#C0C0C0]" title={"After the first full load, only rows where " + x.incremental.column + " is newer are read, and they " + (x.incremental.kind === "new" ? "are added to the dataset (edits to old rows are not seen)." : "update the dataset.")}>
                           <input data-testid="db-incr" type="checkbox" checked={!!incr[x.key]} onChange={(e) => setIncr({ ...incr, [x.key]: e.target.checked })} /> {x.incremental.kind === "new" ? "only new rows" : "only changed rows"} ({x.incremental.column})
                         </label>
                       )}
-                      {peekKey === x.key && <div className="basis-full w-full"><RowsPreview testid="db-peek" title={x.key} load={(n) => api({ action: "db_peek", id: sel.id, key: x.key, limit: n })} /></div>}
                     </div>
                   ))}
                 </div>
@@ -6474,7 +6634,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v69</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v70</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -6487,7 +6647,7 @@
             </div>
 
             {/* CENTRAL INTERACTIVE CHAT ENGINE FEED */}
-            <div className="flex-1 flex flex-col min-w-0 bg-[#191919]">
+            <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#191919]">
               <header className="h-16 border-b border-[#2D2D2D] px-6 flex items-center justify-between bg-[#1A1A1A]">
                 <div className="flex items-center space-x-3 min-w-0">
                   <h2 data-testid="page-title" className="samm-page-title truncate">{PAGE_TITLES[activeTab] || "SAMM"}</h2>
@@ -6628,7 +6788,7 @@
                   )
                 )}
               </div>
-
+              <DataDock />
             </div>
 
             {panelVisible && (
