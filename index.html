@@ -2924,13 +2924,36 @@
           </div>
         );
       }
-      function DataDock() {
-        const [ctx, setCtx] = useState(dockStore.get());
-        useEffect(() => { setCtx(dockStore.get()); return dockStore.sub(() => setCtx(dockStore.get())); }, []);
+      // v71: the dock is always on once a client has chosen tables. A step that publishes its own table (a database table, a link, a mapping) takes over;
+      // otherwise the dock shows the client's most recent table, with a picker to switch, on the Connections and Datasets screens.
+      function DataDock({ session, client, enabled }) {
+        const [pub, setPub] = useState(dockStore.get());
+        useEffect(() => { setPub(dockStore.get()); return dockStore.sub(() => setPub(dockStore.get())); }, []);
+        const [dsList, setDsList] = useState([]);
+        const [ambDs, setAmbDs] = useState("");
+        const [ambClosed, setAmbClosed] = useState("");
+        const tok = session ? session.token : "";
+        useEffect(() => { setAmbClosed(""); }, [enabled, client]);
+        useEffect(() => {
+          if (!enabled || !session || !client) { setDsList([]); return undefined; }
+          let stop = false;
+          const load = () => callBackend(session.url, session.token, { action: "datasets", client }).then((r) => { if (!stop) setDsList((r.datasets || []).map((d) => ({ dataset: d.dataset, title: d.title || "" }))); }).catch(() => { /* the dock simply stays as it is */ });
+          load();
+          const t = setInterval(load, dsList.length ? 15000 : 8000);
+          window.addEventListener("samm-datasets-changed", load);
+          return () => { stop = true; clearInterval(t); window.removeEventListener("samm-datasets-changed", load); };
+        }, [enabled, client, tok, dsList.length === 0]);
+        const curAmb = dsList.find((d) => d.dataset === ambDs) || dsList[0];
+        const ambKey = client + ":" + dsList.length;
+        const ambCtx = (enabled && !pub && curAmb && client && ambClosed !== ambKey)
+          ? { key: "ambient:" + client + ":" + curAmb.dataset, kind: "dataset", ambient: true, title: friendlyDs(curAmb.dataset, curAmb.title), subtitle: curAmb.dataset, dataset: curAmb.dataset, defaultView: "silver",
+              api: (payload) => callBackend(session.url, session.token, { ...payload, client }), onClose: () => setAmbClosed(ambKey) }
+          : null;
+        const ctx = pub || ambCtx;
         const [collapsed, setCollapsed] = useState(false);
         const [h, setH] = useState(() => { try { const v = Number(localStorage.getItem("samm-dock-h")); if (v >= 160) return v; } catch (_) { /* no storage */ } return Math.round((window.innerHeight || 800) * 0.4); });
         const hRef = useRef(h); hRef.current = h;
-        const [view, setView] = useState("");
+        const [viewRaw, setView] = useState("");
         const [sub, setSub] = useState("preview");
         const [last, setLast] = useState(null);
         const [debounced, setDebounced] = useState("");
@@ -2952,6 +2975,8 @@
         const views = ctx.kind === "db" ? [["source", "Rows from the database"]]
           : ctx.kind === "link" ? [["a", (ctx.link.aLabel || "Table A")], ["b", (ctx.link.bLabel || "Table B")], ["linked", "Linked result"]]
           : [["silver", ctx.after ? "Before · Silver rows" : "Silver · converted rows"], ...(ctx.after ? [["after", "After · with your changes"]] : []), ["bronze", "Bronze · original file"], ["gold", "Gold · business view"]];
+        // the step can change under the dock (a link closes, a table is picked): never read a view the new table does not have
+        const view = views.some(([id]) => id === viewRaw) ? viewRaw : views[0][0];
         const sugRules = ctx.after ? (ctx.after.rules || []).filter((r) => r.status === "suggested") : [];
         const payloadRules = () => (ctx.after.rules || []).map((r) => (withSug && r.status === "suggested" ? { ...r, status: "active" } : r));
         const loader = (n) => {
@@ -2975,7 +3000,7 @@
           } else { [...sgSource, ...sgTarget].forEach((n) => { t[n] = { text: "Suggested", suggested: true }; }); }
           return t;
         };
-        const meta = last ? (last.total != null ? Number(last.total).toLocaleString() + " rows" : "") + " · " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) + " columns" : "";
+        const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
         const hlFn = (res) => (view === "a" ? ctx.link.a.column : view === "b" ? ctx.link.b.column : view === "linked" && res ? [res.a_key, res.b_key] : null);
         const rowCls = (r) => (view === "after" && r.dq_flags ? "bg-red-900/20" : view === "linked" && r.link_status === "no match" ? "bg-red-900/20" : view === "linked" && r.link_status === "blank" ? "opacity-60" : "");
         const bt = (on) => "px-2 py-1 rounded border text-[11px] " + (on ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white");
@@ -2983,8 +3008,11 @@
           <div data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: collapsed ? 40 : h }}>
             {!collapsed && <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
-              <span className="text-[#808080]">Table</span><b data-testid="dock-title" className="text-white">{ctx.title}</b>
-              {ctx.subtitle && <span className="font-mono text-[#808080] truncate max-w-[40%]">{ctx.subtitle}</span>}
+              <span className="text-[#808080]">Table:</span>
+              {ctx.ambient && dsList.length > 1
+                ? <select data-testid="dock-table-pick" aria-label="Choose the table to show" value={ctx.dataset} onChange={(e) => setAmbDs(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[260px]">{dsList.map((d) => <option key={d.dataset} value={d.dataset}>{friendlyDs(d.dataset, d.title)}</option>)}</select>
+                : <b data-testid="dock-title" className="text-white">{ctx.title}</b>}
+              {ctx.subtitle && <><span className="text-[#808080]">{ctx.kind === "db" ? "Database:" : "Dataset:"}</span><span data-testid="dock-source" className="font-mono text-[#A0A0A0] truncate max-w-[35%]">{ctx.subtitle}</span></>}
               <span data-testid="dock-summary" className="text-[#A0A0A0]">{meta}</span>
               <span className="flex-1" />
               <button data-testid="dock-collapse" onClick={() => setCollapsed(!collapsed)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded">{collapsed ? "Show the data ▲" : "Hide ▼"}</button>
@@ -2993,12 +3021,12 @@
             {!collapsed && (
               <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  <button data-testid="dock-sub-preview" aria-pressed={sub === "preview"} onClick={() => setSub("preview")} className={bt(sub === "preview")}>Preview</button>
+                  <button data-testid="dock-sub-stats" aria-pressed={sub === "stats"} onClick={() => setSub("stats")} className={bt(sub === "stats")}>Statistics</button>
+                  <span className="mx-1 text-[#3D3D3D]">|</span>
                   {views.map(([id, label]) => (
                     <button key={id} data-testid={"dock-view-" + id} aria-pressed={view === id} onClick={() => setView(id)} className={bt(view === id)}>{label}{id === "after" && dirty ? <span data-testid="dock-dirty" className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-amber-400 align-middle" title="You have changes that are not approved yet" /> : null}</button>
                   ))}
-                  <span className="mx-1 text-[#3D3D3D]">|</span>
-                  <button data-testid="dock-sub-preview" aria-pressed={sub === "preview"} onClick={() => setSub("preview")} className={bt(sub === "preview")}>Preview</button>
-                  <button data-testid="dock-sub-stats" aria-pressed={sub === "stats"} onClick={() => setSub("stats")} className={bt(sub === "stats")}>Statistics</button>
                   {view === "after" && sugRules.length > 0 && <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0] ml-2"><input data-testid="dock-with-suggested" type="checkbox" checked={withSug} onChange={(e) => setWithSug(e.target.checked)} /> Include SAMM's {sugRules.length} suggested field(s) / rule(s)</label>}
                 </div>
                 {(view === "after" || view === "linked") && sub === "preview" && <div data-testid="dock-preview-banner" className="text-[11px] text-amber-200 bg-[#241E10] border border-amber-800 rounded px-2 py-1">{view === "after" ? "Preview only: nothing is saved until you press Approve. Changed fields are tagged, and rows that break a rule are shaded red." : "Preview only: nothing is linked until you approve. Rows with no match in the other table are shaded red."}</div>}
@@ -6634,7 +6662,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v70</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v71</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -6788,7 +6816,7 @@
                   )
                 )}
               </div>
-              <DataDock />
+              <DataDock session={session} client={acting || identity.tenant_id} enabled={!demo && (activeTab === "connections" || activeTab === "datasets")} />
             </div>
 
             {panelVisible && (
