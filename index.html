@@ -6299,7 +6299,7 @@
       // ------------------------------------------------------------------
       // Main app
       // ------------------------------------------------------------------
-      function SammConsole({ session, demo, onSignOut, onToken, onOpenMcp, onSwitchProduct, hidden }) {
+      function SammConsole({ session, demo, onSignOut, onToken, onOpenMcp, hidden }) {
         const identity = demo ? DEMO_IDENTITY : session.identity;
         const [previewRole, setPreviewRole] = useState(demo ? "admin" : null);
         const role = demo ? previewRole : identity.role;
@@ -6739,7 +6739,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v76</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v77</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -6758,7 +6758,6 @@
             <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#191919]">
               <header data-testid="page-header" className="min-h-[4rem] border-b border-[#2D2D2D] px-6 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-[#1A1A1A]">
                 <div className="flex items-center space-x-3 min-w-0">
-                  {onSwitchProduct && <button data-testid="header-products" title="Back to Where would you like to go?" aria-label="Products (back to Where would you like to go?)" onClick={onSwitchProduct} className="flex-none border border-[#3D3D3D] rounded-md px-3 h-[34px] inline-flex items-center gap-2 text-xs font-medium text-[#A0A0A0] whitespace-nowrap hover:text-white hover:border-amber-500 bg-[#222222]"><Icon name="back" size={15} /> Products</button>}
                   <h2 data-testid="page-title" className="samm-page-title truncate">{PAGE_TITLES[activeTab] || "SAMM"}</h2>
                   <span data-testid="client-chip" className="text-xs bg-[#2D2D2D] text-amber-500 font-medium px-2.5 py-1 rounded-md border border-[#3D3D3D] whitespace-nowrap">{demo ? "Demo" : cname(acting || identity.tenant_id)}</span>
                   {demo && <SimBadge>Demo mode: simulated</SimBadge>}
@@ -7076,22 +7075,37 @@
         );
       }
       // The MCP portal lives in its own folder (mcp/) and has its own look; here it fills the window and shares SAMM's sign-in.
-      function McpHost({ onBack, onChoose }) {
+      function McpHost() {
         useState(() => { try { sessionStorage.setItem("sandiso-demo", "1"); } catch (_) { /* optional */ } return 1; });   // the portal opens already signed in
-        const seg = (on) => ({ border: 0, borderRadius: 999, padding: "4px 14px", fontWeight: 700, fontSize: 13, cursor: on ? "default" : "pointer", background: on ? "#73ef96" : "transparent", color: on ? "#12224b" : "#fbf9ff" });
-        const BAR = 44;
         return (
           <div data-testid="mcp-host" style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 30, background: "#fbf9ff" }}>
-            <div data-testid="mcp-bar" style={{ position: "absolute", top: 0, left: 0, right: 0, height: BAR, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "0 12px", background: "#12224b", borderBottom: "1px solid #36456d" }}>
-              <button type="button" data-testid="mcp-choose" title="Back to Where would you like to go?" aria-label="Products (back to Where would you like to go?)" onClick={onChoose} style={{ height: 30, display: "inline-flex", alignItems: "center", gap: 8, border: "1px solid #36456d", borderRadius: 6, padding: "0 12px", background: "#1b2d5e", color: "#fbf9ff", fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5M11 5l-7 7 7 7" /></svg> Products
-              </button>
-              <div data-testid="product-switch" role="group" aria-label="Switch product" style={{ display: "flex", gap: 2, background: "#0d1a3d", border: "1px solid #36456d", borderRadius: 999, padding: 3 }}>
-                <button type="button" data-testid="mcp-back" onClick={onBack} style={seg(false)}>SAMM</button>
-                <button type="button" data-testid="mcp-current" aria-current="page" disabled style={seg(true)}>MCP</button>
-              </div>
-            </div>
-            <iframe data-testid="mcp-frame" title="Datore MCP portal" src="mcp/index.html" style={{ position: "absolute", top: BAR, left: 0, right: 0, bottom: 0, border: 0, width: "100%", height: "calc(100% - " + BAR + "px)", display: "block" }} />
+            <iframe data-testid="mcp-frame" title="Datore MCP portal" src="mcp/index.html" style={{ border: 0, width: "100%", height: "100%", display: "block" }} />
+          </div>
+        );
+      }
+      // v77: one pill, bottom right, in both products: SAMM | MCP | Products. In SAMM it stays clear of the chat panel and the data dock.
+      function ProductPill({ current, avoid, onSamm, onMcp, onProducts }) {
+        const [off, setOff] = useState({ right: 14, bottom: 14 });
+        useEffect(() => {
+          if (!avoid) { setOff({ right: 14, bottom: 14 }); return undefined; }
+          const measure = () => {
+            let right = 14, bottom = 14;
+            const vw = window.innerWidth, vh = window.innerHeight;
+            const dr = document.querySelector("[data-testid=assistant-drawer]");
+            if (dr) { const r = dr.getBoundingClientRect(); if (r.width > 0 && r.height > 0) { if (dr.getAttribute("data-dock") === "bottom") bottom = Math.max(bottom, vh - r.top + 12); else right = Math.max(right, vw - r.left + 14); } }
+            const dk = document.querySelector("[data-testid=data-dock]");
+            if (dk) { const r = dk.getBoundingClientRect(); if (r.width > 0 && r.height > 0 && r.top < vh) bottom = Math.max(bottom, vh - r.top + 12); }
+            setOff((o) => (o.right === right && o.bottom === bottom ? o : { right, bottom }));
+          };
+          measure(); const t = setInterval(measure, 200); window.addEventListener("resize", measure);
+          return () => { clearInterval(t); window.removeEventListener("resize", measure); };
+        }, [avoid]);
+        const seg = (on) => ({ border: 0, borderRadius: 999, padding: "6px 16px", fontWeight: 700, fontSize: 13, cursor: on ? "default" : "pointer", background: on ? "#73ef96" : "transparent", color: on ? "#12224b" : "#fbf9ff" });
+        return (
+          <div data-testid="product-switch" role="group" aria-label="Switch product" style={{ position: "fixed", right: off.right, bottom: off.bottom, zIndex: 35, display: "flex", gap: 2, background: "#12224b", border: "1px solid #36456d", borderRadius: 999, padding: 3, boxShadow: "0 4px 14px rgba(18,34,75,.35)" }}>
+            <button type="button" data-testid="pill-samm" aria-current={current === "samm" ? "page" : undefined} disabled={current === "samm"} onClick={onSamm} style={seg(current === "samm")}>SAMM</button>
+            <button type="button" data-testid="pill-mcp" aria-current={current === "mcp" ? "page" : undefined} disabled={current === "mcp"} onClick={onMcp} style={seg(current === "mcp")}>MCP</button>
+            <button type="button" data-testid="pill-products" title="Back to Where would you like to go?" aria-label="Products (back to Where would you like to go?)" onClick={onProducts} style={{ ...seg(false), marginLeft: 4, borderLeft: "1px solid #36456d", borderRadius: "0 999px 999px 0", fontWeight: 600 }}>Products</button>
           </div>
         );
       }
@@ -7130,9 +7144,10 @@
           <>
             {canMcp && prod === "" && <ProductChooser identity={session.identity} onPick={setProduct} onSignOut={signOut} />}
             {showConsole && <div style={{ display: prod === "samm" ? "contents" : "none" }}>
-              <SammConsole session={session} demo={false} hidden={prod !== "samm"} onOpenMcp={canMcp ? () => setProduct("mcp") : null} onSwitchProduct={canMcp ? () => setProduct("") : null} onSignOut={signOut} onToken={(t) => { setSession((s) => ({ ...s, token: t })); if (rememberGet()) rememberSet(session.url, t); }} />
+              <SammConsole session={session} demo={false} hidden={prod !== "samm"} onOpenMcp={canMcp ? () => setProduct("mcp") : null} onSignOut={signOut} onToken={(t) => { setSession((s) => ({ ...s, token: t })); if (rememberGet()) rememberSet(session.url, t); }} />
             </div>}
-            {canMcp && prod === "mcp" && <McpHost onBack={() => setProduct("samm")} onChoose={() => setProduct("")} />}
+            {canMcp && prod === "mcp" && <McpHost />}
+            {canMcp && prod !== "" && <ProductPill current={prod} avoid={prod === "samm"} onSamm={() => setProduct("samm")} onMcp={() => setProduct("mcp")} onProducts={() => setProduct("")} />}
           </>
         );
       }
