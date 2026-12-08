@@ -6297,7 +6297,7 @@
       // ------------------------------------------------------------------
       // Main app
       // ------------------------------------------------------------------
-      function SammConsole({ session, demo, onSignOut, onToken }) {
+      function SammConsole({ session, demo, onSignOut, onToken, onOpenMcp, hidden }) {
         const identity = demo ? DEMO_IDENTITY : session.identity;
         const [previewRole, setPreviewRole] = useState(demo ? "admin" : null);
         const role = demo ? previewRole : identity.role;
@@ -6519,11 +6519,11 @@
         const openChat = () => { setChatMin(false); setChatOpen(true); };
         const chatSize = chatMin ? CHAT_STRIP : (wide ? chatWNow : chatHNow);
         useEffect(() => {
-          if (!panelVisible) return undefined;
+          if (!panelVisible || hidden) return undefined;   // v74: while the MCP portal is on screen, SAMM's chat does not take room from it
           const st = document.createElement("style"); st.setAttribute("data-samm-dock", "");
-          st.textContent = wide ? "body{padding-right:" + chatSize + "px!important;box-sizing:border-box}" : "body{padding-bottom:" + chatSize + "px!important;box-sizing:border-box} #root > div{height:calc(100vh - " + chatSize + "px)!important}";
+          st.textContent = wide ? "body{padding-right:" + chatSize + "px!important;box-sizing:border-box}" : "body{padding-bottom:" + chatSize + "px!important;box-sizing:border-box} [data-testid=samm-shell]{height:calc(100vh - " + chatSize + "px)!important}";
           document.head.appendChild(st); return () => { st.remove(); };
-        }, [panelVisible, wide, chatSize]);
+        }, [panelVisible, wide, chatSize, hidden]);
         useEffect(() => { if (midEl && reviewCard && reviewCard.status !== "done" && midEl.scrollIntoView) midEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [reviewCard && reviewCard.id, !!midEl]);
         useEffect(() => { if (reviewCard && messagesEndRef.current && messagesEndRef.current.scrollIntoView) messagesEndRef.current.scrollIntoView({ behavior: "smooth" }); }, [reviewCard && reviewCard.id, reviewCard && reviewCard.status]);
         const assistCtx = () => ({ api: api2, canFix: CAN_FIX, canPublish: ["analyst", "engineer", "admin", "system_admin"].includes(role), tiles, setTiles, activeView, defaultView, client: acting || (identity && identity.tenant_id) || "", mode: "chat",
@@ -6659,7 +6659,7 @@
         const splitLabel = split ? (split.reportId && openReport ? openReport.title : friendlyView(split.view || split.dataset, acting || identity.tenant_id)) : "";
         return (
           <SplitCtx.Provider value={{ open: !!split, dataset: split ? split.dataset : "", view: split ? split.view : "", reportId: split ? split.reportId : "", live }}>
-          <div className="flex h-screen bg-[#191919] text-[#E3E3E3] font-sans overflow-hidden w-full">
+          <div data-testid="samm-shell" className="flex h-screen bg-[#191919] text-[#E3E3E3] font-sans overflow-hidden w-full">
             {/* LEFT SIDEBAR PANEL */}
             <div data-testid="sidebar" data-narrow={sideNarrow ? "yes" : "no"} data-hidden={sideShown === 0 ? "yes" : "no"} className="samm-side border-r flex flex-col justify-between flex-shrink-0 overflow-hidden min-w-0" style={sideShown === 0 ? { width: 0, borderRightWidth: 0 } : { width: sideShown }}>
               <div>
@@ -6713,6 +6713,10 @@
                   >
                     <Icon name="auth" /><span>Authorizations</span>
                   </button>}
+                  {onOpenMcp && <div className="text-[10px] uppercase tracking-wider side-label font-semibold px-2 pt-4 pb-1">Products</div>}
+                  {onOpenMcp && <button data-testid="nav-mcp" title="MCP portal" onClick={onOpenMcp} className="navbtn w-full text-left flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition">
+                    <Icon name="plug" /><span>MCP portal</span>
+                  </button>}
                 </nav>
               </div>
               <div data-testid="side-foot" className="p-4 border-t" style={{ borderColor: "var(--side-line)" }}>
@@ -6733,7 +6737,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v73</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v74</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -7040,11 +7044,62 @@
         try { api = decodeURIComponent(m[2]); } catch (_) { return null; }
         return /^https:\/\/[A-Za-z0-9.\-]+\.on\.aws\/?$|^https:\/\/[A-Za-z0-9.\-]+\/?$/.test(api) ? { code: m[1], api } : null;
       }
+      // v74: after sign-in, SAMM and the MCP portal (the Datore data access portal) are two products on one sign-in.
+      // Who sees MCP follows the authorization level: the roles below. Everyone else goes straight into SAMM.
+      const MCP_ROLES = ["engineer", "admin", "system_admin"];
+      const productGet = () => { try { return sessionStorage.getItem("samm-product") || ""; } catch (_) { return ""; } };
+      const productSave = (p) => { try { if (p) sessionStorage.setItem("samm-product", p); else sessionStorage.removeItem("samm-product"); } catch (_) { /* optional */ } };
+      function ProductChooser({ identity, onPick, onSignOut }) {
+        const card = "text-left rounded-2xl border p-6 space-y-2 transition hover:-translate-y-0.5 focus:outline-none";
+        return (
+          <div data-testid="product-chooser" className="min-h-screen samm-login-bg flex items-center justify-center p-6">
+            <div className="w-full max-w-3xl space-y-6">
+              <div className="flex items-center gap-3"><SammMark size={36} /><div><h1 className="text-xl font-semibold text-white leading-tight">Where would you like to go?</h1><p className="text-xs side-muted">{identity && identity.email ? identity.email : ""}{identity && identity.role ? " · " + (ROLE_LABELS[identity.role] || identity.role) : ""}</p></div></div>
+              <div role="tablist" aria-label="Choose a product" className="grid gap-4 md:grid-cols-2">
+                <button role="tab" data-testid="product-samm" onClick={() => onPick("samm")} className={card + " border-[#2c385d] bg-[#10193a] hover:border-[#8ef4b2]"}>
+                  <div className="text-xs uppercase tracking-wider text-[#8ef4b2] font-semibold">SAMM</div>
+                  <div className="text-2xl font-semibold text-white">Data intelligence</div>
+                  <p className="text-sm text-[#b8c2d6]">Ask questions of your data, bring data in, link it and build reports.</p>
+                </button>
+                <button role="tab" data-testid="product-mcp" onClick={() => onPick("mcp")} className={card + " border-[#2c385d] bg-[#10193a] hover:border-[#73ef96]"}>
+                  <div className="text-xs uppercase tracking-wider text-[#73ef96] font-semibold">MCP</div>
+                  <div className="text-2xl font-semibold text-white">Data access portal</div>
+                  <p className="text-sm text-[#b8c2d6]">Decide who sees which data when they connect from Claude or ChatGPT.</p>
+                </button>
+              </div>
+              <button data-testid="chooser-signout" onClick={onSignOut} className="text-xs side-muted hover-w underline">Sign out</button>
+            </div>
+          </div>
+        );
+      }
+      // The MCP portal lives in its own folder (mcp/) and has its own look; here it fills the window and shares SAMM's sign-in.
+      function McpHost({ onBack }) {
+        useState(() => { try { sessionStorage.setItem("sandiso-demo", "1"); } catch (_) { /* optional */ } return 1; });   // the portal opens already signed in
+        const seg = (on) => ({ border: 0, borderRadius: 999, padding: "6px 16px", fontWeight: 700, fontSize: 13, cursor: on ? "default" : "pointer", background: on ? "#73ef96" : "transparent", color: on ? "#12224b" : "#fbf9ff" });
+        return (
+          <div data-testid="mcp-host" style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 30, background: "#fbf9ff" }}>
+            <iframe data-testid="mcp-frame" title="Datore MCP portal" src="mcp/index.html" style={{ border: 0, width: "100%", height: "100%", display: "block" }} />
+            <div data-testid="product-switch" role="group" aria-label="Switch product" style={{ position: "fixed", right: 14, bottom: 14, zIndex: 31, display: "flex", gap: 2, background: "#12224b", border: "1px solid #36456d", borderRadius: 999, padding: 3, boxShadow: "0 4px 14px rgba(18,34,75,.35)" }}>
+              <button type="button" data-testid="mcp-back" onClick={onBack} style={seg(false)}>SAMM</button>
+              <button type="button" data-testid="mcp-current" aria-current="page" disabled style={seg(true)}>MCP</button>
+            </div>
+          </div>
+        );
+      }
       function App() {
         const [session, setSession] = useState(null);
         const [demo, setDemo] = useState(FORCE_DEMO);
         const [invite, setInvite] = useState(() => parseInvite());
         const [checking, setChecking] = useState(() => !parseInvite() && !!rememberGet());
+        const [product, setProductState] = useState(productGet);
+        const setProduct = (p) => {
+          if (p === "mcp") { try { sessionStorage.setItem("sandiso-demo", "1"); } catch (_) { /* optional */ } }
+          productSave(p); setProductState(p);
+        };
+        useEffect(() => {
+          const on = (e) => { if (e.origin === window.location.origin && e.data && e.data.type === "samm-product" && e.data.product === "samm") setProduct("samm"); };
+          window.addEventListener("message", on); return () => window.removeEventListener("message", on);
+        }, []);
         useEffect(() => {
           const d = rememberGet();
           if (!checking || !d) return;
@@ -7056,7 +7111,18 @@
         if (!session) {
           return <SignIn defaultUrl={API_URL} onSignedIn={setSession} onDemo={() => setDemo(true)} />;
         }
-        return <SammConsole session={session} demo={false} onSignOut={() => { rememberClear(); setSession(null); }} onToken={(t) => { setSession((s) => ({ ...s, token: t })); if (rememberGet()) rememberSet(session.url, t); }} />;
+        const signOut = () => { rememberClear(); productSave(""); setProductState(""); try { sessionStorage.removeItem("sandiso-demo"); } catch (_) { /* optional */ } setSession(null); };
+        const canMcp = MCP_ROLES.includes(session.identity && session.identity.role);
+        const prod = canMcp ? product : "samm";
+        if (canMcp && prod === "") return <ProductChooser identity={session.identity} onPick={setProduct} onSignOut={signOut} />;
+        return (
+          <>
+            <div style={{ display: prod === "mcp" ? "none" : "contents" }}>
+              <SammConsole session={session} demo={false} hidden={prod === "mcp"} onOpenMcp={canMcp ? () => setProduct("mcp") : null} onSignOut={signOut} onToken={(t) => { setSession((s) => ({ ...s, token: t })); if (rememberGet()) rememberSet(session.url, t); }} />
+            </div>
+            {canMcp && prod === "mcp" && <McpHost onBack={() => setProduct("samm")} />}
+          </>
+        );
       }
 
       ReactDOM.createRoot(document.getElementById("root")).render(<App />);

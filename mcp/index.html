@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datore | Data access portal</title>
+  <script type="module" crossorigin src="./assets/index-H43v7CpS.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-vgNN7Wdh.css">
+</head>
+<body><div id="root"></div>
+<script>
+  // v74: this portal runs inside SAMM, on SAMM's sign-in. "Sign out" here hands you back to SAMM (sign out of SAMM there).
+  // Opened on its own (not inside SAMM) it behaves exactly as it did before.
+  document.addEventListener("click", function (e) {
+    var el = e.target && e.target.closest ? e.target.closest(".account .link") : null;
+    if (el && window.parent && window.parent !== window) {
+      e.preventDefault(); e.stopPropagation();
+      try { window.parent.postMessage({ type: "samm-product", product: "samm" }, window.location.origin); } catch (_) { /* not inside SAMM */ }
+    }
+  }, true);
+</script>
+</body>
+</html>
