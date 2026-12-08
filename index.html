@@ -130,6 +130,10 @@
       html body .samm-side .navbtn:hover:not(:disabled) { background:#15244a !important; color:#fff !important; }
       html body .samm-side .navbtn.on { background:#1a2d5c !important; color:#fff !important; border-left-color: var(--accent-h); }
       html body .samm-side .navbtn:disabled { color:#4a587c !important; cursor:not-allowed; }
+      html body .samm-side[data-narrow=yes] .navbtn span, html body .samm-side[data-narrow=yes] .side-label, html body .samm-side[data-narrow=yes] [data-testid=client-box], html body .samm-side[data-narrow=yes] [data-testid=side-foot], html body .samm-side[data-narrow=yes] .side-brand-text { display:none !important; }
+      html body .samm-side[data-narrow=yes] .navbtn { justify-content:center; padding-left:0 !important; padding-right:0 !important; }
+      html body .samm-side[data-narrow=yes] nav { padding-left:8px; padding-right:8px; }
+      html body .samm-side[data-narrow=yes] .side-brand { flex-direction:column; padding:12px 0 8px; gap:8px; }
       html body .samm-side .side-muted.hover-w:hover { color:#fff !important; }
       .samm-crumbs { font-size: 13px; color: var(--muted); }
       .samm-crumbs b { color: var(--strong); font-weight: 600; }
@@ -1323,6 +1327,25 @@
         );
       }
       // The chat drawer on the Reports tab
+      // v73: sizes set by dragging are remembered in this browser.
+      function usePersisted(key, init) {
+        const [v, setV] = useState(() => { try { const r = localStorage.getItem(key); if (r != null) { const n = JSON.parse(r); if (typeof n === typeof init) return n; } } catch (_) { /* no storage */ } return init; });
+        const save = (n) => { setV(n); try { localStorage.setItem(key, JSON.stringify(n)); } catch (_) { /* no storage */ } };
+        return [v, setV, save];
+      }
+      // A thin draggable edge. dir: "x+" (drag right = bigger), "x-" (drag left = bigger), "y-" (drag up = bigger). Double-click resets.
+      function DragEdge({ testid, label, dir, get, set, commit, onReset, style, className }) {
+        const start = (e) => {
+          e.preventDefault();
+          const horiz = dir[0] === "x"; const sign = dir[1] === "+" ? 1 : -1;
+          const p0 = horiz ? e.clientX : e.clientY; const v0 = get(); let last = v0;
+          const move = (ev) => { last = v0 + sign * ((horiz ? ev.clientX : ev.clientY) - p0); set(last); };
+          const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); document.body.style.userSelect = ""; commit(last, v0); };
+          document.body.style.userSelect = "none";
+          window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+        };
+        return <div data-testid={testid} role="separator" aria-label={label} title={label + " (double-click to reset)"} onPointerDown={start} onDoubleClick={onReset} className={className} style={{ cursor: dir[0] === "x" ? "col-resize" : "row-resize", touchAction: "none", ...style }} />;
+      }
       function useWide(min) {
           const [w, setW] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= min : true));
           useEffect(() => { const f = () => setW(window.innerWidth >= min); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, [min]);
@@ -2959,7 +2982,7 @@
               api: Object.assign((payload) => callBackend(session.url, session.token, { ...payload, client }), { __client: client }), onClose: () => setAmbClosed(ambKey) }
           : null;
         const ctx = pub || ambCtx;
-        const [collapsed, setCollapsed] = useState(false);
+        const [collapsed, , saveCollapsed] = usePersisted("samm-dock-collapsed", false);   // v73: remembered
         const [h, setH] = useState(() => { try { const v = Number(localStorage.getItem("samm-dock-h")); if (v >= 160) return v; } catch (_) { /* no storage */ } return Math.round((window.innerHeight || 800) * 0.4); });
         const hRef = useRef(h); hRef.current = h;
         const [viewRaw, setView] = useState("");
@@ -2976,9 +2999,13 @@
         useEffect(() => { const t = setTimeout(() => setDebounced(sig), 600); return () => clearTimeout(t); }, [sig]);
         if (!ctx) return null;
         const startDrag = (e) => {
-          e.preventDefault(); const sy = e.clientY, sh = hRef.current;
-          const move = (ev) => setH(Math.max(160, Math.min(Math.round((window.innerHeight || 800) * 0.8), sh + (sy - ev.clientY))));
-          const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); try { localStorage.setItem("samm-dock-h", String(hRef.current)); } catch (_) { /* no storage */ } };
+          e.preventDefault(); const sy = e.clientY, sh = hRef.current; let raw = sh;
+          const move = (ev) => { raw = sh + (sy - ev.clientY); setH(Math.max(160, Math.min(Math.round((window.innerHeight || 800) * 0.8), raw))); };
+          const up = () => {
+            window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+            if (raw < 110) { setH(sh); saveCollapsed(true); return; }   // v73: dragged right down: hide it (the height you had comes back with it)
+            try { localStorage.setItem("samm-dock-h", String(Math.max(160, Math.min(Math.round((window.innerHeight || 800) * 0.8), raw)))); } catch (_) { /* no storage */ }
+          };
           window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
         };
         const views = ctx.kind === "db" ? [["source", "Rows from the database"]]
@@ -3013,10 +3040,19 @@
         const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
         const hlFn = (res) => (view === "a" ? ctx.link.a.column : view === "b" ? ctx.link.b.column : view === "linked" && res ? [res.a_key, res.b_key] : null);
         const rowCls = (r) => (view === "after" && r.dq_flags ? "bg-red-900/20" : view === "linked" && r.link_status === "no match" ? "bg-red-900/20" : view === "linked" && r.link_status === "blank" ? "opacity-60" : "");
+        if (collapsed) {
+          // v73: hidden = one slim line that cannot wrap, so the button to bring the data back is always on the screen
+          return (
+            <div data-testid="data-dock" data-collapsed="yes" onClick={() => saveCollapsed(false)} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex items-center gap-3 px-3 text-xs cursor-pointer overflow-hidden" style={{ height: 36 }}>
+              <button data-testid="dock-collapse" onClick={(e) => { e.stopPropagation(); saveCollapsed(false); }} className="flex-none whitespace-nowrap border border-amber-600 text-amber-300 hover:bg-amber-500/10 px-2 py-0.5 rounded">Show the data ▲</button>
+              <span data-testid="dock-hidden-label" className="min-w-0 truncate text-[#A0A0A0]">{[dockClientName, ctx.title].filter(Boolean).join(" · ")}</span>
+            </div>
+          );
+        }
         const bt = (on) => "px-2 py-1 rounded border text-[11px] " + (on ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white");
         return (
-          <div data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: collapsed ? 40 : h }}>
-            {!collapsed && <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />}
+          <div data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: h }}>
+            <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
               {dockClientName && <><span className="text-[#808080]">Client:</span><b data-testid="dock-client" className="text-amber-300">{dockClientName}</b></>}
               <span className="text-[#808080]">Table:</span>
@@ -3026,10 +3062,10 @@
               {ctx.subtitle && <><span className="text-[#808080]">{ctx.kind === "db" ? "Database:" : "Dataset:"}</span><span data-testid="dock-source" className="font-mono text-[#A0A0A0] truncate max-w-[35%]">{ctx.subtitle}</span></>}
               <span data-testid="dock-summary" className="text-[#A0A0A0]">{meta}</span>
               <span className="flex-1" />
-              <button data-testid="dock-collapse" onClick={() => setCollapsed(!collapsed)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded">{collapsed ? "Show the data ▲" : "Hide ▼"}</button>
+              <button data-testid="dock-collapse" onClick={() => saveCollapsed(true)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded whitespace-nowrap">Hide ▼</button>
               {ctx.onClose && <button data-testid="dock-close" onClick={() => { const c = ctx; dockStore.clear(c.key); c.onClose(); }} aria-label="Close the data panel" className="border border-[#3D3D3D] hover:border-red-700 text-white px-2 py-0.5 rounded">✕</button>}
             </div>
-            {!collapsed && (
+            {(
               <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <button data-testid="dock-sub-preview" aria-pressed={sub === "preview"} onClick={() => setSub("preview")} className={bt(sub === "preview")}>Preview</button>
@@ -6457,6 +6493,20 @@
         const [added, setAdded] = useState({});
         const [panelErr, setPanelErr] = useState("");
         const wide = useWide(1024);
+        // v73: the sidebar and the chat panel can be dragged bigger or smaller, snapped closed and brought back; the sizes are remembered in this browser
+        const [sideW, setSideW, saveSideW] = usePersisted("samm-side-w", 256);
+        const [sideLast, , saveSideLast] = usePersisted("samm-side-last", 256);
+        const sideShown = Math.max(0, Math.min(420, sideW));
+        const sideNarrow = sideShown > 0 && sideShown < 150;
+        const commitSide = (v) => { if (v < 40) saveSideW(0); else if (v < 150) saveSideW(64); else { const c = Math.max(200, Math.min(420, v)); saveSideW(c); saveSideLast(c); } };
+        const restoreSide = () => saveSideW(sideLast >= 200 ? sideLast : 256);
+        const [chatW, setChatW, saveChatW] = usePersisted("samm-chat-w", 440);
+        const [chatH, setChatH, saveChatH] = usePersisted("samm-chat-h", 0);
+        const [chatMin, setChatMin] = useState(false);
+        const winW = typeof window !== "undefined" ? window.innerWidth : 1400, winH = typeof window !== "undefined" ? window.innerHeight : 800;
+        const chatWNow = Math.max(200, Math.min(Math.round(winW * 0.7), chatW));
+        const chatHNow = Math.max(140, Math.min(Math.round(winH * 0.85), chatH || Math.round(winH * 0.5)));
+        const CHAT_STRIP = 34;
         const panelVisible = !isRV && (chatOpen || !!split);
         // v54: a review card comes up in the middle of the page on its own; the chat panel opens only when the person opens it
         const [midNote, setMidNote] = useState("");
@@ -6465,12 +6515,15 @@
         // leaving the tab: a finished or failed card is closed, a card waiting for a choice stays until you come back
         useEffect(() => { if (reviewRef.current && activeTab !== cardTab.current && !panelVisible && (reviewRef.current.status === "done" || reviewRef.current.error)) setReviewCard(null); setMidNote(""); }, [activeTab]);
         const closeChat = () => { setChatOpen(false); setSplit(null); };
+        useEffect(() => { if (!panelVisible) setChatMin(false); }, [panelVisible]);
+        const openChat = () => { setChatMin(false); setChatOpen(true); };
+        const chatSize = chatMin ? CHAT_STRIP : (wide ? chatWNow : chatHNow);
         useEffect(() => {
           if (!panelVisible) return undefined;
           const st = document.createElement("style"); st.setAttribute("data-samm-dock", "");
-          st.textContent = wide ? "body{padding-right:440px!important;box-sizing:border-box}" : "body{padding-bottom:50vh!important;box-sizing:border-box} #root > div{height:50vh!important}";
+          st.textContent = wide ? "body{padding-right:" + chatSize + "px!important;box-sizing:border-box}" : "body{padding-bottom:" + chatSize + "px!important;box-sizing:border-box} #root > div{height:calc(100vh - " + chatSize + "px)!important}";
           document.head.appendChild(st); return () => { st.remove(); };
-        }, [panelVisible, wide]);
+        }, [panelVisible, wide, chatSize]);
         useEffect(() => { if (midEl && reviewCard && reviewCard.status !== "done" && midEl.scrollIntoView) midEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [reviewCard && reviewCard.id, !!midEl]);
         useEffect(() => { if (reviewCard && messagesEndRef.current && messagesEndRef.current.scrollIntoView) messagesEndRef.current.scrollIntoView({ behavior: "smooth" }); }, [reviewCard && reviewCard.id, reviewCard && reviewCard.status]);
         const assistCtx = () => ({ api: api2, canFix: CAN_FIX, canPublish: ["analyst", "engineer", "admin", "system_admin"].includes(role), tiles, setTiles, activeView, defaultView, client: acting || (identity && identity.tenant_id) || "", mode: "chat",
@@ -6608,14 +6661,15 @@
           <SplitCtx.Provider value={{ open: !!split, dataset: split ? split.dataset : "", view: split ? split.view : "", reportId: split ? split.reportId : "", live }}>
           <div className="flex h-screen bg-[#191919] text-[#E3E3E3] font-sans overflow-hidden w-full">
             {/* LEFT SIDEBAR PANEL */}
-            <div data-testid="sidebar" className="samm-side w-64 border-r flex flex-col justify-between flex-shrink-0">
+            <div data-testid="sidebar" data-narrow={sideNarrow ? "yes" : "no"} data-hidden={sideShown === 0 ? "yes" : "no"} className="samm-side border-r flex flex-col justify-between flex-shrink-0 overflow-hidden min-w-0" style={sideShown === 0 ? { width: 0, borderRightWidth: 0 } : { width: sideShown }}>
               <div>
-                <div className="px-5 py-5 flex items-center gap-3">
+                <div className="side-brand px-5 py-5 flex items-center gap-3">
                   <SammMark size={32} />
-                  <div>
+                  <div className="side-brand-text">
                     <h1 className="font-semibold text-base text-white tracking-tight leading-tight">SAMM AI</h1>
                     <p className="text-[11px] side-muted leading-tight">Data intelligence</p>
                   </div>
+                  <button data-testid="sidebar-toggle" onClick={() => (sideNarrow ? restoreSide() : saveSideW(0))} title={sideNarrow ? "Show the full sidebar" : "Hide the sidebar"} aria-label={sideNarrow ? "Show the full sidebar" : "Hide the sidebar"} className="ml-auto flex-none side-muted hover-w border rounded px-1.5 py-0.5 text-xs" style={{ borderColor: "var(--side-line)" }}>{sideNarrow ? "»" : "«"}</button>
                 </div>
                 {!demo && (
                   <div data-testid="client-box" className="px-4 pt-4">
@@ -6631,13 +6685,13 @@
                 )}
                 <nav className="p-4 space-y-1">
                   <div className="text-[10px] uppercase tracking-wider side-label font-semibold px-2 pt-1 pb-1">User</div>
-                  {!isRV && <button data-testid="nav-overview" onClick={() => setActiveTab("overview")} className={navClass("overview", false)}>
+                  {!isRV && <button data-testid="nav-overview" title="Overview" onClick={() => setActiveTab("overview")} className={navClass("overview", false)}>
                     <Icon name="home" /><span>Overview</span>
                   </button>}
-                  {!isRV && <button data-testid="nav-chat" onClick={() => setChatOpen(true)} className={"navbtn w-full text-left flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition" + (panelVisible ? " on" : "")}>
+                  {!isRV && <button data-testid="nav-chat" title="Chat with SAMM" onClick={openChat} className={"navbtn w-full text-left flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition" + (panelVisible ? " on" : "")}>
                     <Icon name="chat" /><span>Chat with SAMM</span>
                   </button>}
-                  <button data-testid="nav-dashboard" onClick={() => setActiveTab("dashboard")} className={navClass("dashboard", false)}>
+                  <button data-testid="nav-dashboard" title="Reports" onClick={() => setActiveTab("dashboard")} className={navClass("dashboard", false)}>
                     <Icon name="reports" /><span>Reports{tiles.length ? " (" + tiles.length + ")" : ""}</span>
                   </button>
                   {!isRV && <button data-testid="nav-connections" onClick={() => canOnboard && setActiveTab("connections")} disabled={!canOnboard} title={canOnboard ? "" : "Requires Data Engineer or above"} className={navClass("connections", !canOnboard)}>
@@ -6661,7 +6715,7 @@
                   </button>}
                 </nav>
               </div>
-              <div className="p-4 border-t" style={{ borderColor: "var(--side-line)" }}>
+              <div data-testid="side-foot" className="p-4 border-t" style={{ borderColor: "var(--side-line)" }}>
                 <div className="text-[10px] uppercase tracking-wider side-label font-semibold mb-2">Signed in</div>
                 {demo ? (
                   <>
@@ -6679,7 +6733,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v72</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v73</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -6691,15 +6745,18 @@
               </div>
             </div>
 
+            {sideShown > 0
+              ? <DragEdge testid="sidebar-edge" label="Drag to make the sidebar wider or narrower" dir="x+" get={() => sideShown} set={(v) => setSideW(Math.max(0, Math.min(420, v)))} commit={commitSide} onReset={() => { saveSideW(256); saveSideLast(256); }} className="flex-none bg-[#2D2D2D] hover:bg-amber-500/60" style={{ width: 5 }} />
+              : <button data-testid="sidebar-open" onClick={restoreSide} title="Show the sidebar" aria-label="Show the sidebar" className="flex-none border-r border-[#2D2D2D] bg-[#161616] hover:bg-[#222222] text-amber-300 text-xs" style={{ width: 24, writingMode: "vertical-rl" }}>Show the menu »</button>}
             {/* CENTRAL INTERACTIVE CHAT ENGINE FEED */}
             <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#191919]">
-              <header className="h-16 border-b border-[#2D2D2D] px-6 flex items-center justify-between bg-[#1A1A1A]">
+              <header data-testid="page-header" className="min-h-[4rem] border-b border-[#2D2D2D] px-6 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-[#1A1A1A]">
                 <div className="flex items-center space-x-3 min-w-0">
                   <h2 data-testid="page-title" className="samm-page-title truncate">{PAGE_TITLES[activeTab] || "SAMM"}</h2>
-                  <span data-testid="client-chip" className="text-xs bg-[#2D2D2D] text-amber-500 font-medium px-2.5 py-1 rounded-md border border-[#3D3D3D]">{demo ? "Demo" : cname(acting || identity.tenant_id)}</span>
+                  <span data-testid="client-chip" className="text-xs bg-[#2D2D2D] text-amber-500 font-medium px-2.5 py-1 rounded-md border border-[#3D3D3D] whitespace-nowrap">{demo ? "Demo" : cname(acting || identity.tenant_id)}</span>
                   {demo && <SimBadge>Demo mode: simulated</SimBadge>}
                 </div>
-                <div className="flex items-center space-x-3 text-xs text-[#A0A0A0]">
+                <div data-testid="header-tools" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#A0A0A0] whitespace-nowrap">
                   <span className="hidden md:inline font-medium">{ROLE_LABELS[role] || String(role)}</span>
                   {!demo && views.length > 1 && (
                     <label className="flex items-center space-x-1">
@@ -6715,7 +6772,7 @@
                       </select>
                     </label>
                   )}
-                  {!isRV && <button data-testid="open-assistant" onClick={() => (panelVisible ? closeChat() : setChatOpen(true))} className="border border-[#8ef4b2] text-[#8ef4b2] hover:bg-[#8ef4b2]/10 rounded-md px-3 h-[34px] inline-flex items-center gap-2 font-medium">{panelVisible ? "Close chat" : "Chat with SAMM"}</button>}
+                  {!isRV && <button data-testid="open-assistant" onClick={() => (panelVisible ? closeChat() : openChat())} className="border border-[#8ef4b2] text-[#8ef4b2] hover:bg-[#8ef4b2]/10 rounded-md px-3 h-[34px] inline-flex items-center gap-2 font-medium">{panelVisible ? "Close chat" : "Chat with SAMM"}</button>}
                   <button
                     onClick={() => setPanelOpen((o) => !o)}
                     data-testid="panel-toggle"
@@ -6836,11 +6893,22 @@
               <DataDock session={session} client={acting || identity.tenant_id} clientNames={clientNames} enabled={!demo && (activeTab === "connections" || activeTab === "datasets")} />
             </div>
 
-            {panelVisible && (
-              <aside data-testid="assistant-drawer" data-dock={wide ? "right" : "bottom"} style={wide ? { position: "fixed", top: 0, right: 0, bottom: 0, width: 440, zIndex: 40 } : { position: "fixed", left: 0, right: 0, bottom: 0, height: "50vh", zIndex: 40 }} className={"flex flex-col bg-[#10193a] border-[#2c385d] " + (wide ? "border-l" : "border-t")}>
+            {panelVisible && chatMin && (
+              <aside data-testid="assistant-drawer" data-min="yes" data-dock={wide ? "right" : "bottom"} style={wide ? { position: "fixed", top: 0, right: 0, bottom: 0, width: CHAT_STRIP, zIndex: 40 } : { position: "fixed", left: 0, right: 0, bottom: 0, height: CHAT_STRIP, zIndex: 40 }} className={"bg-[#10193a] border-[#2c385d] " + (wide ? "border-l" : "border-t")}>
+                <button data-testid="chat-restore" onClick={() => setChatMin(false)} title="Show the chat" aria-label="Show the chat" className="w-full h-full text-[#8ef4b2] hover:bg-[#8ef4b2]/10 text-xs font-medium whitespace-nowrap" style={wide ? { writingMode: "vertical-rl" } : {}}>{wide ? "◂ Chat with SAMM" : "▴ Chat with SAMM"}</button>
+              </aside>
+            )}
+            {panelVisible && !chatMin && (
+              <aside data-testid="assistant-drawer" data-dock={wide ? "right" : "bottom"} style={wide ? { position: "fixed", top: 0, right: 0, bottom: 0, width: chatWNow, zIndex: 40 } : { position: "fixed", left: 0, right: 0, bottom: 0, height: chatHNow, zIndex: 40 }} className={"flex flex-col bg-[#10193a] border-[#2c385d] " + (wide ? "border-l" : "border-t")}>
+                {wide
+                  ? <DragEdge testid="chat-edge" label="Drag to make the chat wider or narrower" dir="x-" get={() => chatWNow} set={(v) => setChatW(v)} commit={(v, v0) => { if (v < 260) { setChatMin(true); saveChatW(Math.max(320, v0)); } else saveChatW(Math.max(320, Math.min(Math.round(winW * 0.7), v))); }} onReset={() => saveChatW(440)} className="hover:bg-amber-500/50" style={{ position: "absolute", left: -3, top: 0, bottom: 0, width: 7, zIndex: 50 }} />
+                  : <DragEdge testid="chat-edge" label="Drag to make the chat taller or shorter" dir="y-" get={() => chatHNow} set={(v) => setChatH(v)} commit={(v, v0) => { if (v < 170) { setChatMin(true); saveChatH(Math.max(200, v0)); } else saveChatH(Math.max(200, Math.min(Math.round(winH * 0.85), v))); }} onReset={() => saveChatH(0)} className="hover:bg-amber-500/50" style={{ position: "absolute", top: -3, left: 0, right: 0, height: 7, zIndex: 50 }} />}
                 <div className="h-14 px-4 flex items-center justify-between border-b border-[#2c385d] shrink-0">
                   <div className="min-w-0"><div className="text-sm font-bold text-white">Chat with SAMM</div><div className="text-[10px] text-[#8ef4b2] font-mono truncate" data-testid="split-scope">{PAGE_TITLES[activeTab] || "SAMM"} · {cname(acting || identity.tenant_id)}{split ? " · About: " + splitLabel : ""}</div></div>
-                  <button data-testid="assistant-close" onClick={closeChat} aria-label="Close chat panel" className="border border-[#3D3D3D] hover:border-[#8ef4b2] text-white text-xs px-2 py-1 rounded">Close ✕</button>
+                  <div className="flex items-center gap-2 flex-none">
+                    <button data-testid="chat-min" onClick={() => setChatMin(true)} aria-label="Hide the chat for now" title="Hide the chat for now (it stays open as a thin strip)" className="border border-[#3D3D3D] hover:border-[#8ef4b2] text-white text-xs px-2 py-1 rounded whitespace-nowrap">Hide {wide ? "▸" : "▾"}</button>
+                    <button data-testid="assistant-close" onClick={closeChat} aria-label="Close chat panel" className="border border-[#3D3D3D] hover:border-[#8ef4b2] text-white text-xs px-2 py-1 rounded whitespace-nowrap">Close ✕</button>
+                  </div>
                 </div>
                 <div className="flex-1 overflow-y-auto p-3 space-y-3" data-testid="chat-feed">
                   {messages.length === 0 && <div data-testid="drawer-assistant" className="rounded-lg p-3 text-sm bg-[#1b2547] border border-[#2c385d] text-[#d6def0]">Tell me what you want, on any page. For example: build me a dashboard of total rent by site, give me the landsec report, combine the property table and the weekly tasks report, publish this to Power BI and email it to anna@company.com{CAN_ONBOARD.includes(role) ? ", invite jane@company.com as a viewer" : ""}. Or just ask a question about your data.</div>}
