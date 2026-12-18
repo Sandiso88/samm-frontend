@@ -6048,6 +6048,57 @@
         const [pol, setPol] = useState(null);
         const [polMsg, setPolMsg] = useState("");
         const isSys = identity.role === "system_admin";
+        // v78: one section at a time
+        const [sec, setSec] = useState("people");
+        const [mx, setMx] = useState(null);
+        const [rev, setRev] = useState(null);
+        const [revQ, setRevQ] = useState({ q: "", status: "" });
+        const [lvOpen, setLvOpen] = useState(null);
+        const blankLv = { to: "", temp: false, days: "7", reason: "", busy: false, err: "" };
+        const [lv, setLv] = useState(blankLv);
+        const [lvDone, setLvDone] = useState(null);
+        const [histFor, setHistFor] = useState(null);
+        const [hist, setHist] = useState([]);
+        const [bulk, setBulk] = useState({ text: "", role: "viewer", prev: null, res: null, busy: false, err: "" });
+        const rank = (r) => ROLES_ORDER.indexOf(r) + 1;
+        const mxc = (mx && mx.capabilities) || [];
+        const gainsFor = (from, to) => { const a = rank(from), b = rank(to), lo = Math.min(a, b), hi = Math.max(a, b); return mxc.filter((c) => c.min_level > lo && c.min_level <= hi).map((c) => c.label); };
+        const day = (v) => String(v || "").slice(0, 10);
+        const loadReview = async () => { try { const r = await api({ action: "access_review" }); setRev(r.review); setErr(""); } catch (e) { fail(e); } };
+        const exportReview = async () => {
+          try {
+            const r = await api({ action: "access_review", format: "csv" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(new Blob(["\ufeff" + r.csv], { type: "text/csv;charset=utf-8" }));
+            a.download = r.filename || "samm-access-review.csv";
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+          } catch (e) { fail(e); }
+        };
+        const openLevel = (u) => { setLvDone(null); setLv(blankLv); setLvOpen(lvOpen === u.email ? null : u.email); };
+        const loadHist = async (u) => { try { const r = await api({ action: "level_history", email: u.email }); setHist(r.history || []); } catch (e) { fail(e); } };
+        const toggleHist = async (u) => { if (histFor === u.email) { setHistFor(null); return; } setHistFor(u.email); setHist([]); await loadHist(u); };
+        const applyLevel = async (u) => {
+          setLv((x) => ({ ...x, busy: true, err: "" }));
+          try {
+            const r = await api({ action: "level_change", email: u.email, to_role: lv.to, reason: lv.reason, ...(lv.temp ? { until_days: Number(lv.days) } : {}) });
+            const ev = r.event || {};
+            const words = ev.kind === "temporary" ? " now acts as " + (ROLE_LABELS[ev.to] || ev.to) + " until " + day(ev.until) + ", then returns to " + (ROLE_LABELS[r.user.role] || r.user.role) + " by itself."
+              : " is now " + (ROLE_LABELS[ev.to] || ev.to) + ".";
+            setLvDone({ text: u.email + words, gained: r.gained || [], lost: r.lost || [], mail: r.mail && r.mail.sent ? "They were told by e-mail." : "The e-mail could not be sent" + (r.mail && r.mail.error ? " (" + r.mail.error + ")" : "") + ". The change is made." });
+            setLvOpen(null); setLv(blankLv);
+            await loadUsers(); if (histFor === u.email) await loadHist(u);
+          } catch (ex) { setLv((x) => ({ ...x, busy: false, err: (ex && ex.message) || "Could not change the level." })); }
+        };
+        const checkBulk = async (send) => {
+          setBulk((b) => ({ ...b, busy: true, err: "" }));
+          try {
+            const r = await api({ action: "invite_bulk", text: bulk.text, default_role: bulk.role, ...(send ? { send: true } : {}), ...(isSys && form.tenant_id ? { tenant_id: form.tenant_id } : {}) });
+            setBulk((b) => ({ ...b, busy: false, ...(send ? { res: r, prev: null, text: "" } : { prev: r, res: null }) }));
+            if (send) { await loadInvites(); await loadUsers(); }
+          } catch (ex) { setBulk((b) => ({ ...b, busy: false, err: (ex && ex.message) || "Could not check the list." })); }
+        };
+        const readBulkFile = (f) => { if (!f) return; const rd = new FileReader(); rd.onload = () => setBulk((b) => ({ ...b, text: String(rd.result || ""), prev: null, res: null })); rd.readAsText(f); };
 
         const fail = (e) => setErr((e && e.message) || "Something went wrong.");
         const loadUsers = async () => {
@@ -6057,11 +6108,12 @@
           try {
             const r = await api({ action: "policy_get", tenant_id: t });
             const p = r.policy || {};
-            setPol({ restricted: (p.restricted_columns || []).join(", "), caps: { ...(p.row_caps || {}) }, scan: p.scan_limit_gb == null ? "" : String(p.scan_limit_gb), auto: p.auto_approve_confidence == null ? "" : String(Math.round(p.auto_approve_confidence * 100)), mode: p.mapping_mode || "", pii: !!p.pii_scan, lang: !!p.language_layer, del: { bronze: "engineer", silver: "engineer", gold: "engineer", ...(p.delete_roles || {}) }, meta: r });
+            setPol({ restricted: (p.restricted_columns || []).join(", "), caps: { ...(p.row_caps || {}) }, scan: p.scan_limit_gb == null ? "" : String(p.scan_limit_gb), auto: p.auto_approve_confidence == null ? "" : String(Math.round(p.auto_approve_confidence * 100)), byRole: Object.fromEntries(Object.entries(p.restricted_by_role || {}).map(([k, v]) => [k, (v || []).join(", ")])), mode: p.mapping_mode || "", pii: !!p.pii_scan, lang: !!p.language_layer, del: { bronze: "engineer", silver: "engineer", gold: "engineer", ...(p.delete_roles || {}) }, meta: r });
             setPolMsg("");
           } catch (e) { fail(e); }
         };
-        useEffect(() => { loadInvites(); loadRepList(); }, []);
+        useEffect(() => { loadInvites(); loadRepList(); api({ action: "roles_matrix" }).then(setMx).catch(() => {}); }, []);
+        useEffect(() => { if (sec === "review") loadReview(); }, [sec]);
         useEffect(() => { loadUsers(); if (isSys) api({ action: "tenants" }).then((r) => setTenants(r.tenants || [])).catch(() => {}); }, []);
         useEffect(() => { loadPolicy(policyTenant); }, [policyTenant]);
 
@@ -6089,7 +6141,7 @@
           try {
             const caps = {};
             Object.keys(pol.caps).forEach((r) => { if (pol.caps[r] !== "" && pol.caps[r] != null) caps[r] = Number(pol.caps[r]); });
-            await api({ action: "policy_save", tenant_id: policyTenant, policy: { restricted_columns: pol.restricted, row_caps: caps, scan_limit_gb: pol.scan === "" ? null : Number(pol.scan), auto_approve_confidence: pol.auto === "" ? null : Number(pol.auto), mapping_mode: pol.mode || null, pii_scan: !!pol.pii, language_layer: !!pol.lang, delete_roles: pol.del } });
+            await api({ action: "policy_save", tenant_id: policyTenant, policy: { restricted_columns: pol.restricted, restricted_by_role: pol.byRole || {}, row_caps: caps, scan_limit_gb: pol.scan === "" ? null : Number(pol.scan), auto_approve_confidence: pol.auto === "" ? null : Number(pol.auto), mapping_mode: pol.mode || null, pii_scan: !!pol.pii, language_layer: !!pol.lang, delete_roles: pol.del } });
             setPolMsg("Saved. It applies to the next request.");
           } catch (e) { fail(e); } finally { setBusy(false); }
         };
@@ -6106,7 +6158,7 @@
             <div className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
               <h2 className="text-lg font-bold text-white">🛡️ Authorizations</h2>
               <p className="text-xs text-[#A0A0A0] leading-relaxed">
-                {isSys ? "You manage every client." : "You manage the users and policy of client " + identity.tenant_id + "."} Tokens are shown once and only a hash is stored. The server checks your role on every call.
+                {isSys ? "You manage every client." : "You manage the users and policy of client " + identity.tenant_id + "."} Tokens are shown once and only a hash is stored. The server checks your level on every call.
               </p>
               {err && <div data-testid="gov-error" className="text-xs text-red-300 bg-red-900/20 border border-red-800 rounded-md p-2">{err}</div>}
               {issued && (
@@ -6122,6 +6174,100 @@
               )}
             </div>
 
+            <div data-testid="gov-tabs" role="tablist" className="flex flex-wrap gap-1 border-b border-[#2D2D2D]">
+              {[["matrix", "What each level can do"], ["people", "People"], ["review", "Access review"], ["invite", "Invite"], ["limits", "Client limits"], ...(isSys ? [["clients", "Clients"]] : [])].map(([k, t]) => (
+                <button key={k} role="tab" aria-selected={sec === k} data-testid={"gov-tab-" + k} onClick={() => setSec(k)} className={"px-3 py-1.5 text-xs rounded-t-md border-b-2 " + (sec === k ? "border-amber-500 text-white" : "border-transparent text-[#808080] hover:text-white")}>{t}</button>
+              ))}
+            </div>
+
+            {sec === "matrix" && <div data-testid="gov-matrix">
+              <div className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
+                <h3 className="text-sm font-bold text-white">What each level can do</h3>
+                <p className="text-[11px] text-[#A0A0A0] leading-relaxed">There are six levels. Each level can do everything the levels below it can do, and a little more. A person keeps the same account, e-mail and password when their level goes up or down; an administrator changes the level from the People tab, and can lend a higher level for a number of days. This table is read from the rules the server enforces, so it always matches what really happens.</p>
+                {!mx && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
+                {mx && (
+                  <>
+                    <div data-testid="matrix-you" className="text-xs text-amber-300">You are signed in at level {mx.you.level} ({ROLE_LABELS[mx.you.role]}){mx.you.temp_until ? " until " + day(mx.you.temp_until) + " (your own level is " + ROLE_LABELS[mx.you.base_role] + ")" : ""}.</div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px] border-collapse">
+                        <thead>
+                          <tr>
+                            <th className="text-left text-[#707070] font-normal pb-2 pr-2">Level</th>
+                            {mx.levels.map((l) => <th key={l.role} data-testid={"matrix-head-" + l.role} className={"px-1 pb-2 text-center font-semibold " + (l.role === mx.you.role ? "text-amber-300" : "text-white")}><div className="text-[#707070] font-normal">{l.level}</div>{l.title}</th>)}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {mx.capabilities.map((c) => (
+                            <tr key={c.action} data-testid="matrix-row" className="border-t border-[#2D2D2D]">
+                              <td className="py-1.5 pr-2 text-[#C0C0C0]">{c.label}</td>
+                              {mx.levels.map((l) => <td key={l.role} data-testid={"cap-" + c.action + "-" + l.role} className={"text-center " + (l.level === c.min_level ? "text-green-300 font-bold" : l.level > c.min_level ? "text-[#5A8A6A]" : "text-[#3D3D3D]")}>{l.level >= c.min_level ? (l.level === c.min_level ? "✓ new" : "✓") : "–"}</td>)}
+                            </tr>
+                          ))}
+                          <tr className="border-t border-[#2D2D2D]"><td className="py-1.5 pr-2 text-[#C0C0C0]">Rows an answer may return (this client)</td>{mx.levels.map((l) => <td key={l.role} className="text-center text-[#A0A0A0] font-mono">{l.row_cap}</td>)}</tr>
+                          <tr className="border-t border-[#2D2D2D]"><td className="py-1.5 pr-2 text-[#C0C0C0]">Sees every column (hidden columns do not apply)</td>{mx.levels.map((l) => <td key={l.role} className="text-center text-[#A0A0A0]">{l.sees_every_column ? "yes" : "no"}</td>)}</tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="grid gap-2 pt-2">
+                      {mx.levels.map((l) => <div key={l.role} className="text-[11px] text-[#A0A0A0]"><span className="text-white font-semibold">Level {l.level} · {l.title}.</span> {l.summary}</div>)}
+                    </div>
+                  </>
+                )}
+              </div>
+</div>}
+            {sec === "review" && <div data-testid="gov-review">
+              <div className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 className="text-sm font-bold text-white">Access review</h3>
+                  <button data-testid="review-export" onClick={exportReview} disabled={!rev} className={btn}>Export to spreadsheet (CSV)</button>
+                  <button onClick={loadReview} className={link}>Refresh</button>
+                </div>
+                <p className="text-[11px] text-[#A0A0A0]">Everyone who has an account{isSys ? " in every client" : " in " + identity.tenant_id}, who they are, what level they hold, when they last signed in and whether their invitation was used. Use it to check that the right people have the right access.</p>
+                {!rev && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
+                {rev && (
+                  <>
+                    <div data-testid="review-counts" className="flex flex-wrap gap-2 text-[11px]">
+                      <span className="px-2 py-1 rounded bg-[#151515] border border-[#2D2D2D] text-white">{rev.total} account(s)</span>
+                      {ROLES_ORDER.filter((r) => rev.counts[r]).map((r) => <span key={r} className="px-2 py-1 rounded bg-[#151515] border border-[#2D2D2D] text-[#C0C0C0]">{rev.counts[r]} {ROLE_LABELS[r]}</span>)}
+                      {rev.disabled > 0 && <span className="px-2 py-1 rounded bg-[#151515] border border-[#2D2D2D] text-[#A0A0A0]">{rev.disabled} switched off</span>}
+                      {rev.expired > 0 && <span className="px-2 py-1 rounded bg-[#151515] border border-[#2D2D2D] text-[#A0A0A0]">{rev.expired} expired</span>}
+                    </div>
+                    {rev.flags.length > 0 && (
+                      <div data-testid="review-flags" className="border border-amber-700/60 bg-amber-500/5 rounded-md p-3 space-y-1">
+                        <div className="text-[11px] text-amber-300 font-semibold">Worth a look</div>
+                        {rev.flags.map((f, i) => <div key={i} className="text-[11px] text-[#C0C0C0]"><span className="font-mono text-white">{f.email}</span> · {f.why}</div>)}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <input aria-label="Search the review" value={revQ.q} onChange={(e) => setRevQ({ ...revQ, q: e.target.value })} className={inp + " w-56"} placeholder="Search e-mail or client" />
+                      <select aria-label="Review status" value={revQ.status} onChange={(e) => setRevQ({ ...revQ, status: e.target.value })} className={inp}>
+                        <option value="">Any status</option><option value="active">Active</option><option value="disabled">Switched off</option><option value="expired">Expired</option>
+                      </select>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px] border-collapse">
+                        <thead><tr className="text-left text-[#707070]">{["E-mail", ...(isSys ? ["Client"] : []), "Level", "Status", "Access ends", "Last sign-in", "Invitation"].map((h) => <th key={h} className="font-normal pb-1 pr-3">{h}</th>)}</tr></thead>
+                        <tbody>
+                          {rev.rows.filter((r) => (!revQ.status || r.status === revQ.status) && (!revQ.q || (r.email + " " + r.client).toLowerCase().includes(revQ.q.toLowerCase()))).map((r) => (
+                            <tr key={r.email} data-testid="review-row" className="border-t border-[#2D2D2D] align-top">
+                              <td className="py-1.5 pr-3 font-mono text-white">{r.email}</td>
+                              {isSys && <td className="pr-3 text-[#A0A0A0]">{r.client}</td>}
+                              <td className="pr-3 text-[#C0C0C0]">{r.level_name}{r.acting_as_now ? <div className="text-amber-300">acts as {r.acting_as_now} until {day(r.temporary_until)}</div> : null}</td>
+                              <td className={"pr-3 " + (r.status === "active" ? "text-green-300" : "text-[#A0A0A0]")}>{({ active: "Active", disabled: "Switched off", expired: "Expired" })[r.status]}{r.on_starting_password ? <div className="text-[#707070]">on starting password</div> : null}</td>
+                              <td className="pr-3 text-[#A0A0A0]">{day(r.access_expires) || "never"}</td>
+                              <td className="pr-3 text-[#A0A0A0]">{r.last_sign_in ? String(r.last_sign_in).slice(0, 16).replace("T", " ") : "never"}</td>
+                              <td className="text-[#A0A0A0]">{({ activated: "Used", sent: "Sent", expired: "Expired", failed: "E-mail failed", superseded: "Replaced" })[r.invitation] || "-"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+</div>}
+
+            {sec === "invite" && (<>
             <div data-testid="invite-panel" className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
               <h3 className="text-sm font-bold text-white">Invite a user by e-mail</h3>
               <p className="text-[11px] text-[#A0A0A0]">They get a one-time link that opens SAMM with exactly the access you choose. It works once, for 72 hours, and only for that e-mail address. You never see or send a token. Later changes to their access are e-mailed to them too.</p>
@@ -6165,6 +6311,47 @@
               )}
             </div>
 
+            <div data-testid="bulk-invite" className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
+              <h3 className="text-sm font-bold text-white">Invite many people at once</h3>
+              <p className="text-[11px] text-[#A0A0A0] leading-relaxed">Paste one person per line: the e-mail address, then (optionally) a comma and the level, for example <span className="font-mono text-white">name@company.com, Data Analyst</span>. Up to 50 at a time. SAMM checks the list first and shows you what it would do; nothing is sent until you press Send. You can also load a spreadsheet saved as CSV.</p>
+              <textarea data-testid="bulk-text" aria-label="People to invite" rows={5} value={bulk.text} onChange={(e) => setBulk({ ...bulk, text: e.target.value, prev: null, res: null })} className={inp + " w-full"} placeholder={"name@company.com, Viewer\nsecond@company.com, Data Analyst"} />
+              <div className="flex flex-wrap gap-3 items-end">
+                <label className="text-[10px] text-[#A0A0A0] flex flex-col gap-1">Level when none is written
+                  <select aria-label="Default level" data-testid="bulk-default" value={bulk.role} onChange={(e) => setBulk({ ...bulk, role: e.target.value, prev: null })} className={inp}>
+                    {roles.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                  </select>
+                </label>
+                <label className="text-[10px] text-[#A0A0A0] flex flex-col gap-1">Or load a CSV file
+                  <input aria-label="Load a CSV file" type="file" accept=".csv,.txt,text/csv,text/plain" onChange={(e) => readBulkFile(e.target.files && e.target.files[0])} className="text-[11px] text-[#A0A0A0]" />
+                </label>
+                <button data-testid="bulk-check" disabled={bulk.busy || !bulk.text.trim()} onClick={() => checkBulk(false)} className={btn}>{bulk.busy && !bulk.prev ? "Checking..." : "Check the list"}</button>
+              </div>
+              {bulk.err && <div data-testid="bulk-err" className="text-xs text-red-300 bg-red-900/20 border border-red-800 rounded-md p-2">{bulk.err}</div>}
+              {(bulk.prev || bulk.res) && (
+                <div data-testid="bulk-preview" className="space-y-2">
+                  <div className="text-xs text-white">{bulk.prev ? bulk.prev.ok + " ready to send, " + bulk.prev.problems + " with a problem." : (bulk.res.sent + " sent, " + bulk.res.failed + " not sent.")}</div>
+                  <div className="space-y-1">
+                    {(bulk.prev || bulk.res).rows.map((r) => (
+                      <div key={r.line} data-testid="bulk-row" className="flex flex-wrap gap-2 text-[11px] font-mono items-baseline">
+                        <span className={r.ok && (bulk.prev || r.sent) ? "text-green-300" : r.ok ? "text-amber-300" : "text-red-300"}>{bulk.prev ? (r.ok ? "Ready" : "Problem") : r.result}</span>
+                        <span className="text-white">{r.email || "(blank)"}</span>
+                        <span className="text-[#707070]">{r.ok || bulk.res ? r.level_name : ""}</span>
+                        {r.problem && <span className="text-red-300 font-sans">{r.problem}</span>}
+                        {r.error && <span className="text-amber-300 font-sans">{r.error}</span>}
+                      </div>
+                    ))}
+                  </div>
+                  {bulk.prev && bulk.prev.ok > 0 && (
+                    <div className="flex items-center gap-3">
+                      <button data-testid="bulk-send" disabled={bulk.busy} onClick={() => checkBulk(true)} className={btn}>{bulk.busy ? "Sending..." : "Send " + bulk.prev.ok + " invitation" + (bulk.prev.ok === 1 ? "" : "s")}</button>
+                      {bulk.prev.problems > 0 && <span className="text-[10px] text-[#707070]">The lines with a problem are skipped.</span>}
+                    </div>
+                  )}
+                  {bulk.prev && !bulk.prev.mail_ready && <div className="text-[10px] text-amber-300">E-mail is not set up on the server, so invitations will be created but not sent.</div>}
+                </div>
+              )}
+            </div>
+
             <div className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
               <h3 className="text-sm font-bold text-white">Add a user with a token (manual)</h3>
               <form onSubmit={addUser} className="flex flex-wrap gap-2 items-end">
@@ -6189,10 +6376,21 @@
               </form>
               <p className="text-[10px] text-[#707070]">{ROLE_HELP[form.role]}</p>
             </div>
+            </>)}
 
+            {sec === "people" && (<>
             <div className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
-              <h3 className="text-sm font-bold text-white">Users ({rows.length})</h3>
+              <h3 className="text-sm font-bold text-white">People ({rows.length})</h3>
+              <p className="text-[11px] text-[#A0A0A0]">Raise or lower the level of anyone here. They keep the same account, e-mail and password, and are told by e-mail what changed. The What each level can do tab shows what each level allows.</p>
               {pwNote && <div data-testid="pw-reset-note" className="text-xs text-green-300 bg-[#10241A] border border-[#2D5A3D] rounded-md p-2">{pwNote}</div>}
+              {lvDone && (
+                <div data-testid="level-done" className="text-xs text-green-300 bg-[#10241A] border border-[#2D5A3D] rounded-md p-2 space-y-1">
+                  <div>{lvDone.text}</div>
+                  {lvDone.gained.length > 0 && <div className="text-[#A0D0B0]">They can now: {lvDone.gained.join("; ")}.</div>}
+                  {lvDone.lost.length > 0 && <div className="text-[#A0D0B0]">They can no longer: {lvDone.lost.join("; ")}.</div>}
+                  <div className="text-[#A0D0B0]">{lvDone.mail}</div>
+                </div>
+              )}
               {!data && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
               <div className="space-y-2">
                 {rows.map((u) => (
@@ -6201,12 +6399,41 @@
                       <div className="text-white truncate">{u.email}</div>
                       <div className="text-[#707070]">{u.tenant_id}{u.expires_at ? " | expires " + u.expires_at.slice(0, 10) : ""}{u.status === "disabled" ? " | DISABLED" : ""}{u.must_change ? " | on starting password" : ""}</div>
                     </div>
-                    <select aria-label={"Role for " + u.email} value={u.role} disabled={busy || u.email === identity.email || !roles.includes(u.role)} onChange={(e) => save({ email: u.email, tenant_id: u.tenant_id, role: e.target.value })} className={inp}>
-                      {ROLES_ORDER.map((r) => <option key={r} value={r} disabled={!roles.includes(r)}>{ROLE_LABELS[r]}</option>)}
-                    </select>
+                    <span data-testid="user-level" className="text-[#C0C0C0]">Level {rank(u.role)} · {ROLE_LABELS[u.role]}{u.temp_role ? <span className="text-amber-300"> · acts as {ROLE_LABELS[u.temp_role]} until {day(u.temp_until)}</span> : null}</span>
+                    <button data-testid={"level-open-" + u.email} disabled={busy || u.email === identity.email || !roles.includes(u.role)} onClick={() => openLevel(u)} className={link}>Change level</button>
+                    <button data-testid={"level-history-" + u.email} onClick={() => toggleHist(u)} className={link}>{histFor === u.email ? "Hide history" : "History"}</button>
                     <button disabled={busy || u.email === identity.email} onClick={() => save({ email: u.email, tenant_id: u.tenant_id, status: u.status === "disabled" ? "active" : "disabled" })} className={link}>{u.status === "disabled" ? "Enable" : "Disable"}</button>
                     <button disabled={busy} data-testid={"pw-reset-" + u.email} onClick={async () => { if (window.confirm("Reset the password of " + u.email + " to the starting password? They will be asked to choose their own, and their current sign-in ends.")) { setBusy(true); try { const r = await api({ action: "password_reset", email: u.email }); setPwNote(r.note + " Starting password: " + r.starting_password); } catch (e) { setErr((e && e.message) || "Could not reset."); } finally { setBusy(false); } } }} className={link}>Reset password</button>
                     <button disabled={busy} onClick={() => { if (window.confirm("Issue a new token for " + u.email + "? The old token stops working.")) save({ email: u.email, tenant_id: u.tenant_id, reset_token: true, expires_days: u.expires_at ? 90 : undefined }); }} className={link}>Reset token</button>
+                    {lvOpen === u.email && (
+                      <div data-testid="level-panel" className="basis-full w-full border-t border-[#2D2D2D] pt-2 space-y-2 font-sans">
+                        <div className="flex flex-wrap gap-3 items-end">
+                          <label className="text-[10px] text-[#A0A0A0] flex flex-col gap-1">New level
+                            <select aria-label="New level" data-testid="level-to" value={lv.to} onChange={(e) => setLv({ ...lv, to: e.target.value })} className={inp}>
+                              <option value="">Choose...</option>
+                              {ROLES_ORDER.map((r) => <option key={r} value={r} disabled={!roles.includes(r) || (lv.temp ? rank(r) <= rank(u.role) : r === u.role)}>{rank(r)} · {ROLE_LABELS[r]}{r === u.role ? " (now)" : ""}</option>)}
+                            </select>
+                          </label>
+                          <label className="flex items-center gap-1 text-[11px] text-[#C0C0C0]"><input data-testid="level-temp" type="checkbox" checked={lv.temp} onChange={(e) => setLv({ ...lv, temp: e.target.checked, to: "" })} />Temporary raise (drops back by itself)</label>
+                          {lv.temp && <label className="text-[10px] text-[#A0A0A0] flex flex-col gap-1">Days (1 to {(mx && mx.max_temp_days) || 90})<input aria-label="Temporary days" data-testid="level-days" type="number" min="1" max={(mx && mx.max_temp_days) || 90} value={lv.days} onChange={(e) => setLv({ ...lv, days: e.target.value })} className={inp + " w-20"} /></label>}
+                        </div>
+                        <label className="text-[10px] text-[#A0A0A0] flex flex-col gap-1">Reason (kept in their history and e-mailed to them)
+                          <input aria-label="Reason for the change" data-testid="level-reason" value={lv.reason} onChange={(e) => setLv({ ...lv, reason: e.target.value })} className={inp + " w-full"} placeholder="For example: joined the data team" />
+                        </label>
+                        {lv.to && (() => { const g = gainsFor(u.role, lv.to); const up = rank(lv.to) > rank(u.role); return <div data-testid="level-preview" className="text-[11px] text-[#A0A0A0]">{up ? (lv.temp ? "For " + lv.days + " day(s) they can also: " : "They will be able to: ") : "They will no longer be able to: "}{g.length ? g.join("; ") : "nothing changes in what they can do"}.{lv.temp ? " Afterwards they return to " + ROLE_LABELS[u.role] + "." : ""} They keep the same account and password.</div>; })()}
+                        {lv.err && <div data-testid="level-err" className="text-xs text-red-300 bg-red-900/20 border border-red-800 rounded-md p-2">{lv.err}</div>}
+                        <div className="flex gap-3 items-center">
+                          <button data-testid="level-apply" disabled={lv.busy || !lv.to || lv.reason.trim().length < 3} onClick={() => applyLevel(u)} className={btn}>{lv.busy ? "Saving..." : "Apply"}</button>
+                          <button onClick={() => setLvOpen(null)} className={link}>Cancel</button>
+                        </div>
+                      </div>
+                    )}
+                    {histFor === u.email && (
+                      <div data-testid="level-history-list" className="basis-full w-full border-t border-[#2D2D2D] pt-2 space-y-1 font-sans">
+                        {hist.length === 0 && <div className="text-[11px] text-[#707070]">No level changes recorded yet.</div>}
+                        {hist.map((h, i) => <div key={i} data-testid="history-row" className="text-[11px] text-[#A0A0A0]"><span className="font-mono text-[#707070]">{String(h.at).slice(0, 16).replace("T", " ")}</span> · {({ raised: "Raised", lowered: "Lowered", temporary: "Lent", temporary_cancelled: "Loan ended" })[h.kind] || "Changed"} {ROLE_LABELS[h.from] || h.from} → {ROLE_LABELS[h.to] || h.to}{h.kind === "temporary" ? " until " + day(h.until) : ""} · by {h.by} · “{h.reason}”</div>)}
+                      </div>
+                    )}
                   </div>
                 ))}
                 {data && rows.length === 0 && <div className="text-xs text-[#A0A0A0]">No managed users yet. Create the first one above.</div>}
@@ -6218,7 +6445,9 @@
                 </div>
               )}
             </div>
+            </>)}
 
+            {sec === "limits" && (<>
             <div className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-6 shadow-xl space-y-3">
               <div className="flex items-center gap-3">
                 <h3 className="text-sm font-bold text-white">Client policy</h3>
@@ -6231,10 +6460,20 @@
               </div>
               {pol && (
                 <div className="space-y-3 text-xs">
-                  <label className="flex flex-col gap-1 text-[#A0A0A0]">Hidden columns (comma separated, hidden from Viewer and Data Analyst)
+                  <label className="flex flex-col gap-1 text-[#A0A0A0]">Hidden columns (comma separated, hidden from everyone below Data Engineer)
                     <input aria-label="Restricted columns" value={pol.restricted} onChange={(e) => setPol({ ...pol, restricted: e.target.value })} className={inp} placeholder="salary, id_number" />
                     {pol.meta.platform_restricted.length > 0 && <span className="text-[10px] text-[#707070]">Always hidden platform-wide: {pol.meta.platform_restricted.join(", ")}</span>}
                   </label>
+                  <div data-testid="hide-by-level" className="border border-[#2D2D2D] rounded-lg p-3 space-y-2">
+                    <div className="text-white font-semibold">Extra hidden columns for one level only</div>
+                    <div className="text-[10px] text-[#707070]">These are hidden on top of the list above, only from the level named. For example, hide a pay column from Viewers but let Data Analysts see it. Data Engineers and above always see every column.</div>
+                    {["report_viewer", "viewer", "analyst"].map((r) => (
+                      <label key={r} className="flex flex-wrap items-center gap-2 text-[#A0A0A0]">
+                        <span className="w-32">{ROLE_LABELS[r]}</span>
+                        <input aria-label={"Hidden columns for " + r} value={(pol.byRole || {})[r] || ""} onChange={(e) => setPol({ ...pol, byRole: { ...(pol.byRole || {}), [r]: e.target.value } })} className={inp + " flex-1 min-w-[10rem]"} placeholder="none" />
+                      </label>
+                    ))}
+                  </div>
                   <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
                     {ROLES_ORDER.map((r) => (
                       <label key={r} className="flex flex-col gap-1 text-[10px] text-[#A0A0A0]">{ROLE_LABELS[r]} rows
@@ -6289,8 +6528,12 @@
                 </div>
               )}
             </div>
+            </>)}
+
+            {sec === "clients" && isSys && (<>
             {isSys && <AddClientPanel api={api} />}
             {isSys && <UnassignedPanel api={api} tenants={tenants} />}
+            </>)}
           </div>
         );
       }
@@ -6739,7 +6982,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v77</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v79</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -7100,12 +7343,19 @@
           measure(); const t = setInterval(measure, 200); window.addEventListener("resize", measure);
           return () => { clearInterval(t); window.removeEventListener("resize", measure); };
         }, [avoid]);
+        // v79: a small x hides the pill; a tiny round button in the same corner brings it back. Kept for this browser session only.
+        const [closed, setClosed] = useState(() => { try { return sessionStorage.getItem("samm-pill-closed") === "1"; } catch (_) { return false; } });
+        const setClosedSaved = (v) => { setClosed(v); try { if (v) sessionStorage.setItem("samm-pill-closed", "1"); else sessionStorage.removeItem("samm-pill-closed"); } catch (_) { /* optional */ } };
+        if (closed) {
+          return <button type="button" data-testid="pill-restore" title="Show the SAMM | MCP | Products switch" aria-label="Show the product switch" onClick={() => setClosedSaved(false)} style={{ position: "fixed", right: off.right, bottom: off.bottom, zIndex: 35, width: 28, height: 28, borderRadius: 999, border: "1px solid #36456d", background: "#12224b", color: "#fbf9ff", fontSize: 14, lineHeight: "26px", textAlign: "center", cursor: "pointer", padding: 0, opacity: 0.8 }}>⇄</button>;
+        }
         const seg = (on) => ({ border: 0, borderRadius: 999, padding: "6px 16px", fontWeight: 700, fontSize: 13, cursor: on ? "default" : "pointer", background: on ? "#73ef96" : "transparent", color: on ? "#12224b" : "#fbf9ff" });
         return (
           <div data-testid="product-switch" role="group" aria-label="Switch product" style={{ position: "fixed", right: off.right, bottom: off.bottom, zIndex: 35, display: "flex", gap: 2, background: "#12224b", border: "1px solid #36456d", borderRadius: 999, padding: 3, boxShadow: "0 4px 14px rgba(18,34,75,.35)" }}>
             <button type="button" data-testid="pill-samm" aria-current={current === "samm" ? "page" : undefined} disabled={current === "samm"} onClick={onSamm} style={seg(current === "samm")}>SAMM</button>
             <button type="button" data-testid="pill-mcp" aria-current={current === "mcp" ? "page" : undefined} disabled={current === "mcp"} onClick={onMcp} style={seg(current === "mcp")}>MCP</button>
             <button type="button" data-testid="pill-products" title="Back to Where would you like to go?" aria-label="Products (back to Where would you like to go?)" onClick={onProducts} style={{ ...seg(false), marginLeft: 4, borderLeft: "1px solid #36456d", borderRadius: "0 999px 999px 0", fontWeight: 600 }}>Products</button>
+            <button type="button" data-testid="pill-close" title="Hide this switch" aria-label="Hide the product switch" onClick={() => setClosedSaved(true)} style={{ border: 0, background: "transparent", color: "#9fb0d8", cursor: "pointer", fontSize: 15, lineHeight: 1, padding: "0 8px 0 4px", marginLeft: 2 }}>×</button>
           </div>
         );
       }
@@ -7136,7 +7386,7 @@
         if (!session) {
           return <SignIn defaultUrl={API_URL} onSignedIn={setSession} onDemo={() => setDemo(true)} />;
         }
-        const signOut = () => { rememberClear(); productSave(""); setProductState(""); setKept(false); try { sessionStorage.removeItem("sandiso-demo"); } catch (_) { /* optional */ } setSession(null); };
+        const signOut = () => { rememberClear(); productSave(""); try { sessionStorage.removeItem("samm-pill-closed"); } catch (_) { /* optional */ } setProductState(""); setKept(false); try { sessionStorage.removeItem("sandiso-demo"); } catch (_) { /* optional */ } setSession(null); };
         const canMcp = MCP_ROLES.includes(session.identity && session.identity.role);
         const prod = canMcp ? product : "samm";
         const showConsole = prod !== "" || kept;
