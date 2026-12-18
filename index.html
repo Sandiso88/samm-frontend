@@ -1019,9 +1019,32 @@
         }
         return null;
       }
+      // v82: instructions ("take me to the mapping stage", "build a new fact table from X", "make X the fact table"). The server only READS them;
+      // going somewhere changes nothing, and changing the fact table always shows a card in the middle of the page first.
+      const COMMAND_GATE = /\b(?:take\s+me|bring\s+me|send\s+me|go\s+to|goto|navigate|jump|switch\s+to|open|show\s+me|build|make|create|set|use|go\s+back|back\s+to|start)\b[\s\S]*\b(?:stag\w*|mapp?ings?|links?|linking|relationships?|drill\w*|gold|silver|bronze|access|permissions?|authori[sz]ations?|rules|describe|picture|diagram|model|connections?|upload|fact|base|suggest\w*)\b/i;
+      async function commandPlan(text, ctx) {
+        let r;
+        try { r = await ctx.api({ action: "command_plan", text, context_dataset: ctx.contextDataset || "" }); } catch (_) { return null; }
+        if (!r || r.kind === "none") return null;
+        if (r.kind === "denied" || r.kind === "info") return { text: r.text };
+        if (r.kind === "ask") return { text: r.text, chips: (r.choices || []).map((c) => ({ label: c.title, send: String(r.retry || "build a new fact table from {t}").replace("{t}", c.title) })) };
+        if (r.kind === "set_fact") return { text: r.text, card: newCard("fact_set", { dataset: r.dataset, title: r.title }) };
+        if (r.kind === "go") { if (ctx.goTo) ctx.goTo({ place: r.tab, dataset: r.dataset || "" }); return { text: r.text }; }
+        return null;
+      }
+      // v82: one message with several questions ("...; then ...", a numbered list, two questions). Shown as a plan first; each is asked on its own.
+      const MULTI_GATE = /;|\n|\b(?:and\s+then|then|after\s+that|afterwards|next|and\s+also|as\s+well\s+as\s+that)\b|\?\s+\S/i;
+      async function stepsPlan(text, ctx) {
+        let r;
+        try { r = await ctx.api({ action: "steps_plan", text }); } catch (_) { return null; }
+        if (!r || !r.steps || r.steps.length < 2) return null;
+        return { text: "I read this as **" + r.steps.length + " separate questions**. **Nothing has run yet.** Tick the ones you want, then press **Keep**." + (r.dropped ? " (Only the first " + r.steps.length + " are listed; ask the rest afterwards.)" : ""), card: newCard("steps", { steps: r.steps.map((x) => ({ ...x, on: true })), dropped: r.dropped || 0 }) };
+      }
       async function assistPlan(text, ctx) {
+        if (COMMAND_GATE.test(String(text || "")) && !/\bdashboard\b/i.test(text)) { const cr = await commandPlan(text, ctx); if (cr) return cr; }
         const bc = parseBuildCommand(text);
         const ac = parseAssistCommand(text);
+        if (!bc && !ac && String(text || "").length >= 25 && MULTI_GATE.test(String(text || "")) && !/\bcase\s+when\b/i.test(text)) { const sp = await stepsPlan(text, ctx); if (sp) return sp; }
         // ---- republish a report (v52)
         { const rp = parseRepublishCommand(text, ctx); if (rp) { const r = await republishPlan(rp, ctx); if (r) return r; } }
         // ---- people and clients (Administrators)
@@ -1164,6 +1187,26 @@
             return { card: { ...card, status: "done", doneText: made.length + " tile(s) added to your dashboard." }, text: "Done. " + made.length + " tile(s) added to your dashboard.", openDashboard: true };
           }
         }
+        if (card.kind === "steps") {
+          if (action === "toggle") return { card: { ...card, steps: card.steps.map((x, i) => (i === arg ? { ...x, on: !x.on } : x)) } };
+          if (action === "keep") {
+            const out = []; let before = "";
+            for (const x of card.steps) {
+              if (!x.on) continue;
+              let md;
+              try { const d = await ctx.api({ action: "query", prompt: x.text, previous: x.follow_up && before ? before : undefined, view: ctx.activeView && ctx.activeView !== ctx.defaultView ? ctx.activeView : undefined }); md = d.report_markdown || "I got no answer for this one."; }
+              catch (e) { md = "I could not answer this one: " + ((e && e.message) || "it failed") + "."; }
+              out.push("### " + (out.length + 1) + ". " + x.text + "\n\n" + md);
+              before = x.text;
+            }
+            return { card: { ...card, status: "done", doneText: out.length + " question" + (out.length === 1 ? "" : "s") + " answered in the chat." }, text: out.join("\n\n---\n\n") };
+          }
+        }
+        if (card.kind === "fact_set" && action === "keep") {
+          const r = await ctx.api({ action: "model_fact_set", dataset: card.dataset });
+          window.dispatchEvent(new CustomEvent("samm-model-changed"));
+          return { card: { ...card, status: "done", doneText: card.dataset ? card.title + " is now the fact table." : "Back to SAMM's suggestion." }, text: r.message || "Done." };
+        }
         if (card.kind === "tables" && action === "show") {
           window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: arg.dataset, layer: arg.layer || "gold" } }));
           return { card: { ...card, shown: arg.dataset + "|" + (arg.layer || "gold") } };
@@ -1277,6 +1320,24 @@
             </div>
           );
           footer = !done && <div className="flex gap-2">{card.plan.lines.length > 0 && card.plan.can_apply !== false && <button data-testid="chat-rule-apply" disabled={busy} onClick={() => onAct(card, "keep")} className="border border-[#8ef4b2] text-[#8ef4b2] text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">Apply {card.plan.lines.length} rule(s)</button>}{discardBtn}</div>;
+        } else if (card.kind === "steps") {
+          const nOn = card.steps.filter((x) => x.on).length;
+          body = (
+            <div className="space-y-2">
+              <div className="text-xs text-white font-semibold">{card.steps.length} questions, asked one after another</div>
+              {card.steps.map((x, i) => (
+                <label key={i} data-testid="card-step" className="flex items-start gap-2 border border-[#2c385d] rounded-xl p-2 bg-white/5 text-xs text-white cursor-pointer">
+                  <input type="checkbox" checked={!!x.on} disabled={done || busy} onChange={() => onAct(card, "toggle", i)} />
+                  <span><b>{i + 1}.</b> {x.text}{x.follow_up ? <span className="text-[10px] text-[#78869b]"> (carries on from the question before it)</span> : null}</span>
+                </label>
+              ))}
+              <div className="text-[10px] text-[#78869b]">Each question is answered on its own from your data. Nothing is changed.</div>
+            </div>
+          );
+          footer = !done && <div className="flex gap-2">{keepBtn("Ask " + nOn + " question" + (nOn === 1 ? "" : "s"), nOn === 0)}{discardBtn}</div>;
+        } else if (card.kind === "fact_set") {
+          body = <div data-testid="card-fact-set" className="text-xs text-[#D0D0D0] space-y-1"><div className="text-white font-semibold">{card.dataset ? "Make " + card.title + " the fact table" : "Go back to SAMM's own suggestion"}</div><div>The picture on Links & drill-down will be drawn around {card.dataset ? card.title : "the table SAMM suggests"}. Your tables, links, reports and data are not changed.</div></div>;
+          footer = !done && <div className="flex gap-2">{keepBtn(card.dataset ? "Make it the fact table" : "Use SAMM's suggestion", false)}{discardBtn}</div>;
         } else if (card.kind === "tables") {
           body = (
             <div className="space-y-2">
@@ -3839,7 +3900,7 @@
       }
 
       // v32: removes only the Gold view of a table. Silver (the data), the mapping and the rules stay.
-      function GoldRemove({ api, dataset, onDone, title }) {
+      function GoldRemove({ api, dataset, onDone, title, staged }) {
         const [open, setOpen] = useState(false);
         const [plan, setPlan] = useState(null);
         const [typed, setTyped] = useState("");
@@ -3856,11 +3917,11 @@
         const bt = "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1 rounded-md disabled:opacity-50";
         return (
           <div className="space-y-2">
-            <button data-testid="gold-remove" onClick={() => (open ? setOpen(false) : check())} className="underline text-xs font-mono text-amber-400 hover:text-amber-300">{open ? "Cancel" : "Remove Gold view"}</button>
+            <button data-testid="gold-remove" onClick={() => (open ? setOpen(false) : check())} className="underline text-xs font-mono text-amber-400 hover:text-amber-300">{open ? "Cancel" : (staged ? "Remove fact table" : "Remove Gold view")}</button>
             {open && (
               <div className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1B1B1B] space-y-2 text-xs text-[#C0C0C0]">
                 <DeleteName what="the Gold view" name={friendlyDs(dataset, title)} />
-                <div>Removes only the Gold view. The Silver table, its mapping and its rules stay, so you can build the Gold view again at any time.</div>
+                <div>{staged ? "Removes this fact table only. The tables it was built from, their links and their data are not touched; you can build it again in Staging." : "Removes only the Gold view. The Silver table, its mapping and its rules stay, so you can build the Gold view again at any time."}</div>
                 {plan && <div data-testid="gold-remove-plan" className="text-white">Also removes what is built on it: {[["reports", "report(s)"], ["links", "link(s)"], ["drill_downs", "drill-down(s)"], ["access_grants", "analyst access grant(s)"], ["linked_views", "linked view(s)"], ["personal_views", "personal view(s)"]].filter(([k]) => plan[k]).map(([k, l]) => plan[k] + " " + l).join(", ") || "nothing else"}.</div>}
                 {plan && (
                   <div className="flex flex-wrap gap-2 items-center">
@@ -3878,6 +3939,12 @@
       function GoldViews({ api, onAsk, tick }) {
         const [rows, setRows] = useState(null);
         const [open, setOpen] = useState(null);
+        useEffect(() => {        // v82: "take me to the mapping for this table" in the chat
+          const show = (ds) => { if (!ds) return; setOpen(ds); setTimeout(() => { const el = document.querySelector('[data-testid="mapping-editor"]'); if (el && el.scrollIntoView) el.scrollIntoView({ block: "center" }); }, 500); };
+          try { const v = sessionStorage.getItem("samm-open-map"); if (v) { sessionStorage.removeItem("samm-open-map"); show(v); } } catch (_) { /* optional */ }
+          const on = (e) => { const d = e && e.detail && e.detail.dataset; if (d) { try { sessionStorage.removeItem("samm-open-map"); } catch (_) { /* optional */ } show(d); } };
+          window.addEventListener("samm-open-map", on); return () => window.removeEventListener("samm-open-map", on);
+        }, []);
         const [err, setErr] = useState(null);
         const [busy, setBusy] = useState("");
         const [note, setNote] = useState("");
@@ -4017,15 +4084,21 @@
         const all = r.candidates.filter((c) => c.status === "new");
         const todo = all.slice(0, 12);
         let approved = 0, review = 0;
+        const failed = [];        // v83: one pair that cannot be checked no longer stops the rest; it is named at the end
         for (let i = 0; i < todo.length; i++) {
           say("Checking links " + (i + 1) + " of " + todo.length + "...");
-          const x = await api({ action: "links_check", auto: true, a: todo[i].a, b: todo[i].b });
-          if (x.link.status === "approved") approved++; else review++;
+          try {
+            const x = await api({ action: "links_check", auto: true, a: todo[i].a, b: todo[i].b });
+            if (x.link.status === "approved") approved++; else review++;
+          } catch (e) {
+            failed.push((todo[i].a_label || todo[i].a.dataset) + " and " + (todo[i].b_label || todo[i].b.dataset));
+          }
         }
         const more = all.length - todo.length;
         say("");
-        const text = todo.length === 0 ? "" : approved + " link(s) approved automatically" + (review ? ", " + review + " need your review (Links & drill-down tab)" : "") + (more > 0 ? ". " + more + " more to check later" : "") + ".";
-        return { approved, review, more, text };
+        let text = todo.length === 0 ? "" : approved + " link(s) approved automatically" + (review ? ", " + review + " need your review (Links & drill-down tab)" : "") + (more > 0 ? ". " + more + " more to check later" : "") + ".";
+        if (failed.length) text += " " + failed.length + " pair(s) could not be checked just now (" + failed.slice(0, 3).join("; ") + (failed.length > 3 ? "; and " + (failed.length - 3) + " more" : "") + "). Press Back to the tables, then Next, to try them again.";
+        return { approved, review, more, failed, text };
       }
 
       // v38: tidy collapsible sections and readable names for the Links tab
@@ -5406,16 +5479,17 @@
         useEffect(() => { try { sessionStorage.removeItem("samm-open-model"); } catch (_) { /* optional */ } const on = () => setOpen(true); window.addEventListener("samm-open-model", on); return () => window.removeEventListener("samm-open-model", on); }, []);
         const load = async () => { try { setSt(await api({ action: "model_star" })); setErr(null); } catch (e) { setErr(e); } };
         useEffect(() => { if (open) load(); }, [open]);
+        useEffect(() => { const on = () => { if (open) load(); }; window.addEventListener("samm-model-changed", on); return () => window.removeEventListener("samm-model-changed", on); }, [open]);
         const choose = async (ds) => { setBusy(true); try { await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
         const rowOf = (lv) => (st && st.dims ? st.dims.filter((d) => d.level === lv) : []);
-        const widest = Math.max(1, rowOf(1).length, rowOf(2).length, rowOf(3).length, ((st && st.detail) || []).length);
+        const widest = Math.max(1, rowOf(1).length, rowOf(2).length, rowOf(3).length, rowOf(4).length, rowOf(5).length, ((st && st.detail) || []).length);
         const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const W = Math.max(760, widest * 170 + 40), cy = 70 + 125 * deep, H = cy + 175, cx = W / 2;
         const nodes = [], edges = [];
         if (st && st.fact) {
           // rows, like a tree seen from below: the fact table at the bottom-centre, the tables it points to above it, theirs above those;
           // the more detailed tables that point into it sit under it. Each row is spread evenly and ordered by where its parent sits.
           const pos = { [st.fact.dataset]: { x: cx, y: cy } };
-          [1, 2, 3].forEach((lv) => {
+          [1, 2, 3, 4, 5].forEach((lv) => {
             const row = rowOf(lv).slice().sort((p, q) => ((pos[p.via] || { x: cx }).x - (pos[q.via] || { x: cx }).x));
             row.forEach((d, i) => { pos[d.dataset] = { x: (W * (i + 1)) / (row.length + 1), y: cy - 125 * lv }; });
           });
@@ -5436,20 +5510,27 @@
             </div>
             {open && <ErrBox err={err} />}
             {open && !st && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
-            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Approve links in the <b>Link the tables</b> and <b>Review the links</b> steps above, and the picture appears here.</div>}
+            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Approve links in the <b>Link the tables</b> and <b>Review the links</b> steps above, or build a fact table in the <b>Staging</b> tab, and the picture appears here.</div>}
             {open && st && st.fact && (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span data-testid="model-fact-line" className="text-[#D0D0D0]">Fact table: <b className="text-amber-300">{st.fact.title}</b> {st.suggested ? <span className="text-[#808080]">(SAMM's suggestion: it points to the most other tables)</span> : <span className="text-[#808080]">(your choice)</span>}</span>
+                  <span data-testid="model-fact-line" className="text-[#D0D0D0]">Fact table: <b className="text-amber-300">{st.fact.title}</b> {st.suggested ? <span className="text-[#808080]">(SAMM's suggestion: it points to the most other tables)</span> : st.staged ? <span data-testid="model-fact-built" className="text-[#808080]">(built in Staging from {((st.facts || []).find((f) => f.dataset === st.fact.dataset) || {}).base_title || "its base"})</span> : <span className="text-[#808080]">(your choice)</span>}</span>
                   {st.can_change && (
                     <label className="ml-auto flex items-center gap-2 text-[#A0A0A0]">Change it
                       <select data-testid="model-fact-pick" disabled={busy} value={st.saved_fact || ""} onChange={(e) => choose(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white">
                         <option value="">SAMM's suggestion</option>
-                        {st.tables.map((t) => <option key={t.dataset} value={t.dataset}>{t.title}</option>)}
+                        {st.tables.map((t) => <option key={t.dataset} value={t.dataset}>{t.title}{(st.facts || []).some((f) => f.dataset === t.dataset) ? " (built in Staging)" : ""}</option>)}
                       </select>
                     </label>
                   )}
                 </div>
+                {(st.facts || []).length > 0 && (
+                  <div data-testid="model-switch" className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="text-[#808080]">Fact tables:</span>
+                    {st.suggestion && <button type="button" data-testid="model-switch-suggestion" disabled={busy || !st.can_change} onClick={() => choose("")} className={"px-2.5 py-1 rounded-full border " + (!st.saved_fact ? "border-amber-500 text-amber-300 bg-amber-500/10" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600")}>SAMM's suggestion: {st.suggestion.title}</button>}
+                    {st.facts.map((f) => <button type="button" key={f.dataset} data-testid={"model-switch-" + f.dataset} disabled={busy || !st.can_change} onClick={() => choose(f.dataset)} className={"px-2.5 py-1 rounded-full border " + (st.saved_fact === f.dataset ? "border-amber-500 text-amber-300 bg-amber-500/10" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600")}>{f.title} (built in Staging)</button>)}
+                  </div>
+                )}
                 <svg data-testid="model-svg" viewBox={"0 0 " + W + " " + H} className="w-full rounded-lg bg-[#161616] border border-[#2D2D2D]" role="img" aria-label={"Tables built around " + st.fact.title}>
                   {edges.map((e, i) => { const a = byId[e.from], b = byId[e.to]; if (!a || !b) return null; return (
                     <g key={"e" + i} data-testid="model-edge"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#8a6a1f" strokeWidth="1.5" strokeDasharray={e.dashed ? "5 4" : undefined} />
@@ -5458,12 +5539,179 @@
                     <g key={n.dataset} data-testid={"model-node-" + n.kind} data-dataset={n.dataset} style={{ cursor: "pointer" }} onClick={() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: n.dataset, layer: "gold" } }))}>
                       <rect x={n.x - (n.kind === "fact" ? 85 : 72)} y={n.y - (n.kind === "fact" ? 30 : 22)} width={n.kind === "fact" ? 170 : 144} height={n.kind === "fact" ? 60 : 44} rx="10" fill={n.kind === "fact" ? "#3a2c0c" : "#1f2430"} stroke={n.kind === "fact" ? "#f59e0b" : "#3D3D3D"} strokeWidth={n.kind === "fact" ? 2 : 1} strokeDasharray={n.kind === "detail" ? "5 4" : undefined} />
                       <text x={n.x} y={n.y - 2} textAnchor="middle" fontSize={n.kind === "fact" ? 13 : 11} fontWeight="700" fill="#fff">{trunc(n.title)}</text>
-                      <text x={n.x} y={n.y + 13} textAnchor="middle" fontSize="9" fill="#A0A0A0">{n.kind === "fact" ? "fact table" : n.kind === "detail" ? "more detail" : (n.level > 1 && byId[n.via] ? "describes " + trunc(byId[n.via].title) : "describes the fact")}{n.columns ? " · " + n.columns + " columns" : ""}</text>
+                      <text x={n.x} y={n.y + 13} textAnchor="middle" fontSize="9" fill="#A0A0A0">{n.kind === "fact" ? (st.staged ? "fact table · built in Staging" : "fact table") : n.kind === "detail" ? "more detail" : (n.level > 1 && byId[n.via] ? "describes " + trunc(byId[n.via].title) : "describes the fact")}{n.columns ? " · " + n.columns + " columns" : ""}</text>
                     </g>
                   ))}
                 </svg>
                 <div className="text-[10px] text-[#808080]">Solid lines: tables the fact table points to. Dashed: more detailed tables that point into it. Click a table to open it in the data bar.</div>
                 {st.unlinked.length > 0 && <div data-testid="model-unlinked" className="text-[11px] text-amber-200">Not linked to the fact table yet: {st.unlinked.map((u) => u.title).join(", ")}.</div>}
+              </div>
+            )}
+          </div>
+        );
+      }
+      // v82: the Staging tab. Build a NEW fact table around a base table you choose: tick the tables to bring in (only tables linked with approved links),
+      // check the preview (row counts, match rates, a sample), then build it as a Gold view. It sits next to SAMM's own suggestion; the picture can show either.
+      function StagingTab({ api, clientLabel }) {
+        const [opts, setOpts] = useState(null);
+        const [base, setBase] = useState(() => { try { const v = sessionStorage.getItem("samm-stage-base"); if (v) { sessionStorage.removeItem("samm-stage-base"); return v; } } catch (_) { /* optional */ } return ""; });
+        const [bo, setBo] = useState(null);
+        const [picked, setPicked] = useState({});
+        const [baseCols, setBaseCols] = useState(null);
+        const [title, setTitle] = useState("");
+        const [prev, setPrev] = useState(null);
+        const [busy, setBusy] = useState("");
+        const [err, setErr] = useState(null);
+        const [done, setDone] = useState(null);
+        const [replace, setReplace] = useState(false);
+        const loadList = async () => { try { setOpts(await api({ action: "stage_options" })); } catch (e) { setErr(e); } };
+        useEffect(() => { loadList(); }, []);
+        useEffect(() => { const on = (e) => { const d = e && e.detail && e.detail.dataset; if (d) { try { sessionStorage.removeItem("samm-stage-base"); } catch (_) { /* optional */ } setBase(d); } }; window.addEventListener("samm-stage-base", on); return () => window.removeEventListener("samm-stage-base", on); }, []);
+        useEffect(() => {
+          setPicked({}); setBaseCols(null); setPrev(null); setDone(null); setErr(null); setBo(null);
+          if (!base) return;
+          let live = true;
+          (async () => { try { const r = await api({ action: "stage_options", base }); if (live) setBo(r); } catch (e) { if (live) setErr(e); } })();
+          return () => { live = false; };
+        }, [base]);
+        const cands = (bo && bo.candidates) || [];
+        const byDs = {}; cands.forEach((c) => { byDs[c.dataset] = c; });
+        const isOn = (ds) => !!(picked[ds] && picked[ds].on);
+        const toggle = (c) => {
+          setPrev(null); setDone(null);
+          setPicked((p) => {
+            const n = { ...p };
+            if (isOn(c.dataset)) {
+              const drop = (ds) => { n[ds] = { ...(n[ds] || {}), on: false }; cands.filter((x) => (x.requires || []).includes(ds)).forEach((x) => { if (n[x.dataset] && n[x.dataset].on) drop(x.dataset); }); };
+              drop(c.dataset);
+            } else {
+              (c.requires || []).forEach((r) => { if (!(n[r] && n[r].on)) n[r] = { on: true, cols: (byDs[r] || {}).default_columns || [] }; });
+              if (c.dir === "down") cands.filter((x) => x.dir === "down" && x.dataset !== c.dataset).forEach((x) => { if (n[x.dataset] && n[x.dataset].on) { n[x.dataset] = { ...n[x.dataset], on: false }; cands.filter((y) => (y.requires || []).includes(x.dataset)).forEach((y) => { n[y.dataset] = { ...(n[y.dataset] || {}), on: false }; }); } });
+              n[c.dataset] = { on: true, cols: (n[c.dataset] && n[c.dataset].cols && n[c.dataset].cols.length) ? n[c.dataset].cols : c.default_columns };
+            }
+            return n;
+          });
+        };
+        const toggleCol = (ds, col) => { setPrev(null); setPicked((p) => { const cur = (p[ds] && p[ds].cols) || []; return { ...p, [ds]: { ...(p[ds] || { on: true }), cols: cur.includes(col) ? cur.filter((x) => x !== col) : cur.concat(col) } }; }); };
+        const allBase = (bo && bo.base ? bo.base.columns.map((c) => c.name) : []);
+        const baseNow = baseCols === null ? allBase : baseCols;
+        const toggleBaseCol = (col) => { setPrev(null); setBaseCols(baseNow.includes(col) ? baseNow.filter((x) => x !== col) : baseNow.concat(col)); };
+        const choice = () => ({ base, tables: cands.filter((c) => isOn(c.dataset)).map((c) => ({ dataset: c.dataset, columns: picked[c.dataset].cols || [] })), base_columns: baseCols === null ? undefined : baseCols });
+        const sig = JSON.stringify(choice());
+        const nPicked = cands.filter((c) => isOn(c.dataset)).length;
+        const preview = async () => { setBusy("preview"); setErr(null); setDone(null); try { const r = await api({ action: "stage_preview", ...choice() }); setPrev({ ...r, sig }); } catch (e) { setErr(e); setPrev(null); } finally { setBusy(""); } };
+        const build = async () => {
+          setBusy("build"); setErr(null);
+          try { const r = await api({ action: "stage_build", ...choice(), title: title.trim(), replace }); setDone(r); setPrev(null); window.dispatchEvent(new CustomEvent("samm-titles-changed")); window.dispatchEvent(new CustomEvent("samm-model-changed")); loadList(); }
+          catch (e) { setErr(e); } finally { setBusy(""); }
+        };
+        const useFor = async (ds) => { setBusy("use"); try { await api({ action: "model_fact_set", dataset: ds }); window.dispatchEvent(new CustomEvent("samm-model-changed")); await loadList(); } catch (e) { setErr(e); } finally { setBusy(""); } };
+        const fresh = !!(prev && prev.sig === sig);
+        const canBuild = fresh && prev.ok && title.trim().length >= 2 && !busy;
+        const box = "bg-[#222222] border border-[#2D2D2D] rounded-xl p-5 space-y-3";
+        const btn = "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg disabled:opacity-50";
+        const showPicture = () => { try { sessionStorage.setItem("samm-open-model", "1"); } catch (_) { /* optional */ } window.dispatchEvent(new CustomEvent("samm-go", { detail: { place: "model" } })); };
+        return (
+          <div data-testid="stage-tab" className="space-y-4">
+            <div className={box}>
+              <h3 className="text-sm font-bold text-white">Staging: build a new fact table for {clientLabel || "this client"}</h3>
+              <p className="text-[11px] text-[#808080]">Choose a <b className="text-[#C0C0C0]">base table</b>. SAMM offers the tables linked to it with the links you approved. You check a preview first; nothing is created until you press Build. The new fact table is a Gold view over your existing Gold views (no second copy of any data) and sits next to SAMM's own suggestion.</p>
+              <ErrBox err={err} />
+              {opts && opts.facts.length > 0 && (
+                <div data-testid="stage-facts" className="space-y-2">
+                  <div className="text-xs font-semibold text-white">Fact tables you built</div>
+                  {opts.facts.map((f) => (
+                    <div key={f.dataset} data-testid="stage-fact" data-dataset={f.dataset} className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1B1B1B] space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <b className="text-white">{f.title}</b>
+                        {opts.chosen === f.dataset && <span data-testid="stage-fact-current" className="text-[10px] px-2 py-0.5 rounded-full border border-amber-500 text-amber-300">shown in the picture</span>}
+                        <span className="text-[#808080]">from {f.tables.length ? f.tables.length + " table" + (f.tables.length === 1 ? "" : "s") : "its base"} · {f.rows != null ? f.rows + " rows" : ""}{f.grain === "detail" ? " · one row per detail row" : ""}</span>
+                        <span className="ml-auto flex gap-2">
+                          {opts.chosen !== f.dataset && <button type="button" data-testid="stage-use" disabled={!!busy} onClick={() => useFor(f.dataset)} className={btn}>Show it in the picture</button>}
+                          <button type="button" data-testid="stage-open" onClick={() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: f.dataset, layer: "gold" } }))} className={btn}>Open its data</button>
+                        </span>
+                      </div>
+                      <GoldRemove api={api} dataset={f.dataset} title={f.title} staged onDone={() => { loadList(); window.dispatchEvent(new CustomEvent("samm-model-changed")); }} />
+                    </div>
+                  ))}
+                  {opts.chosen && <div className="text-[11px] text-[#808080]">To go back to SAMM's own suggestion, open the picture and press "SAMM's suggestion".</div>}
+                </div>
+              )}
+            </div>
+            <div className={box}>
+              <label className="flex flex-col gap-1 text-xs text-[#C0C0C0]"><span className="font-semibold text-white">1. Base table</span>
+                <select data-testid="stage-base" value={base} onChange={(e) => setBase(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded-md py-2 px-3 text-sm text-white max-w-md">
+                  <option value="">Choose the base table…</option>
+                  {((opts && opts.bases) || []).map((b) => <option key={b.dataset} value={b.dataset}>{b.title}</option>)}
+                </select></label>
+              {!opts && !err && <div className="text-xs text-[#A0A0A0]">Loading…</div>}
+              {opts && opts.bases.length === 0 && <div className="text-xs text-amber-200">There are no Gold tables yet. Build a Gold view for a table first.</div>}
+              {base && !bo && !err && <div className="text-xs text-[#A0A0A0]">Looking at the approved links…</div>}
+              {bo && bo.message && <div data-testid="stage-nolinks" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{bo.message}</div>}
+            </div>
+            {bo && cands.length > 0 && (
+              <div className={box}>
+                <div className="text-xs font-semibold text-white">2. Tables to bring in <span className="font-normal text-[#808080]">(from {bo.base.title})</span></div>
+                <div className="space-y-2">
+                  {cands.map((c) => (
+                    <div key={c.dataset} data-testid="stage-cand" data-dataset={c.dataset} data-dir={c.dir} className={"border rounded-lg p-3 space-y-2 " + (isOn(c.dataset) ? "border-amber-600 bg-[#241E10]" : "border-[#2D2D2D] bg-[#1B1B1B]")} style={{ marginLeft: (Math.max(1, c.level) - 1) * 18 }}>
+                      <label className="flex flex-wrap items-center gap-2 text-xs text-white cursor-pointer">
+                        <input type="checkbox" data-testid={"stage-tick-" + c.dataset} checked={isOn(c.dataset)} onChange={() => toggle(c)} />
+                        <b>{c.title}</b>
+                        <span className={"text-[10px] px-2 py-0.5 rounded-full border " + (c.dir === "down" ? "border-sky-500 text-sky-300" : "border-[#3D3D3D] text-[#A0A0A0]")}>{c.dir === "down" ? "more detailed rows: one row per row of this table" : "a list " + c.via_title + " looks up"}</span>
+                        <span className="text-[10px] text-[#808080]">{c.via_title}.{c.from_col} = {c.title}.{c.col}</span>
+                      </label>
+                      {c.requires.length > 0 && <div className="text-[10px] text-[#808080]">Comes through {c.requires.map((r) => (byDs[r] || {}).title || r).join(" → ")}; ticking it brings those in too.</div>}
+                      {isOn(c.dataset) && (
+                        <details open data-testid={"stage-cols-" + c.dataset} className="text-xs text-[#C0C0C0]"><summary className="cursor-pointer text-[#A0A0A0]">Columns to bring in ({(picked[c.dataset].cols || []).length} of {c.columns.length})</summary>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">{c.columns.map((k) => <label key={k.name} className="flex items-center gap-1"><input type="checkbox" checked={(picked[c.dataset].cols || []).includes(k.name)} onChange={() => toggleCol(c.dataset, k.name)} />{k.name}</label>)}</div>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {bo.unlinked && bo.unlinked.length > 0 && <div data-testid="stage-unlinked" className="text-[11px] text-amber-200">Not reachable from this base with an approved link: {bo.unlinked.map((u) => u.title).join(", ")}. Approve their links on Links & drill-down to see them here.</div>}
+                <details className="text-xs text-[#C0C0C0]"><summary className="cursor-pointer text-[#A0A0A0]">Columns kept from {bo.base.title} ({baseNow.length} of {allBase.length})</summary>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">{bo.base.columns.map((k) => <label key={k.name} className="flex items-center gap-1"><input type="checkbox" checked={baseNow.includes(k.name)} onChange={() => toggleBaseCol(k.name)} />{k.name}</label>)}</div>
+                </details>
+              </div>
+            )}
+            {bo && cands.length > 0 && (
+              <div className={box}>
+                <div className="text-xs font-semibold text-white">3. Name it and check the preview</div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-[#C0C0C0] flex-1 min-w-[14rem]"><span>Name of the new fact table</span>
+                    <input data-testid="stage-name" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={60} placeholder={"e.g. " + (clientLabel || "Client") + " site facts"} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded-md py-2 px-3 text-sm text-white" /></label>
+                  <button type="button" data-testid="stage-preview" disabled={nPicked === 0 || !!busy} onClick={preview} className={btn}>{busy === "preview" ? "Checking…" : "Preview"}</button>
+                </div>
+                {nPicked === 0 && <div className="text-[11px] text-[#808080]">Tick at least one table above to preview.</div>}
+                {prev && (
+                  <div data-testid="stage-preview-box" className="rounded-xl border border-[#2D2D2D] bg-[#1B1B1B] p-4 space-y-3">
+                    {!fresh && <div className="text-[11px] text-amber-200">You changed the choice after this preview. Press Preview again.</div>}
+                    {prev.blocked.map((b, i) => <div key={"b" + i} data-testid="stage-blocked" className="rounded-lg border border-red-900 bg-[#2A1515] p-2 text-xs text-red-200">{b}</div>)}
+                    {prev.warnings.map((b, i) => <div key={"w" + i} data-testid="stage-warning" className="rounded-lg border border-amber-800 bg-[#241E10] p-2 text-xs text-amber-200">{b}</div>)}
+                    {prev.info.map((b, i) => <div key={"i" + i} data-testid="stage-info" className="text-xs text-[#D0D0D0]">{b}</div>)}
+                    <div data-testid="stage-counts" className="text-xs text-white">Base: <b>{prev.base_rows}</b> rows · New fact table: <b>{prev.rows}</b> rows · <b>{prev.columns.length}</b> columns</div>
+                    <div className="space-y-1">{prev.matches.map((m) => <div key={m.dataset} data-testid="stage-match" className="text-[11px] text-[#C0C0C0]">{m.title}: {m.matched} of {prev.rows} rows found a match ({m.pct}%)</div>)}</div>
+                    <div className="text-[11px] text-[#808080]">How they join: {prev.joins.join(" · ")}</div>
+                    {prev.notes.map((n, i) => <div key={"n" + i} className="text-[11px] text-amber-200">{n}</div>)}
+                    <div className="overflow-x-auto"><table data-testid="stage-sample" className="text-[11px] text-[#D0D0D0] border-collapse min-w-full"><thead><tr>{prev.columns.map((c) => <th key={c.name} title={"from " + c.from} className="text-left font-semibold text-white border-b border-[#2D2D2D] px-2 py-1 whitespace-nowrap">{c.name}</th>)}</tr></thead>
+                      <tbody>{prev.sample.map((r, i) => <tr key={i}>{prev.columns.map((c) => <td key={c.name} className="border-b border-[#222] px-2 py-1 whitespace-nowrap">{r[c.name] == null ? "" : String(r[c.name])}</td>)}</tr>)}</tbody></table></div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button type="button" data-testid="stage-build" disabled={!canBuild} onClick={build} className="border border-[#8ef4b2] text-[#8ef4b2] text-xs px-3 py-1.5 rounded-lg disabled:opacity-40">{busy === "build" ? "Building…" : "Build the fact table"}</button>
+                      <label className="flex items-center gap-1 text-[11px] text-[#A0A0A0]"><input type="checkbox" data-testid="stage-replace" checked={replace} onChange={(e) => setReplace(e.target.checked)} />Replace a fact table with this name</label>
+                      {prev.ok && title.trim().length < 2 && <span className="text-[11px] text-[#808080]">Give it a name to build it.</span>}
+                    </div>
+                  </div>
+                )}
+                {done && (
+                  <div data-testid="stage-done" className="rounded-xl border border-[#8ef4b2]/40 bg-[#10193a] p-4 space-y-2 text-xs text-[#D0D0D0]">
+                    <div className="text-white font-semibold">{done.title} is built.</div>
+                    <div>{done.message}</div>
+                    {done.warnings.map((w, i) => <div key={i} className="text-amber-200">{w}</div>)}
+                    <div className="flex gap-2"><button type="button" data-testid="stage-show-picture" onClick={showPicture} className={btn}>Show the picture</button><button type="button" onClick={() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: done.dataset, layer: "gold" } }))} className={btn}>Open its data</button></div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -5530,7 +5778,8 @@
         const setOrder = (o) => { setOrderState(o); try { localStorage.setItem("samm_hist_order", o); } catch (_) { /* optional */ } };
         const sortedHistory = history.list.slice().sort((a, b) => (String(a.created || "") < String(b.created || "") ? -1 : 1) * (order === "oldest" ? 1 : -1));
         const [viewsTick, setViewsTick] = useState(0);
-        const DS_TABS = ["bronze", "silver", "links", "gold", "describe", "access", "tools"];
+        const DS_TABS = ["bronze", "silver", "links", "stage", "gold", "describe", "access", "tools"];
+        const isEngineerRole = ["engineer", "admin", "system_admin"].includes(session.identity ? session.identity.role : "");
         const [tab, setTab] = useState(mode === "connections" ? "upload" : "gold");
         useEffect(() => {        // v81: "Show the picture" in the chat opens the Links tab, where the data model picture lives
           const go = () => { if (mode === "datasets") setTab("links"); };
@@ -5538,6 +5787,24 @@
           window.addEventListener("samm-open-model", go); return () => window.removeEventListener("samm-open-model", go);
         }, [mode]);
         useEffect(() => { setTab((t) => (mode === "connections" ? "upload" : (DS_TABS.includes(t) ? t : "gold"))); }, [mode]);
+        useEffect(() => {        // v82: "take me to ..." from the chat. Nothing changes here except which screen and tab is open.
+          const TAB_OF = { stage: "stage", map: "gold", links: "links", model: "links", gold: "gold", silver: "silver", bronze: "bronze", access: "access", describe: "describe" };
+          const run = (d) => {
+            if (!d || !d.place) return;
+            if (d.place === "connections") { if (onMode) onMode("connections"); return; }
+            if (mode !== "datasets" && onMode) onMode("datasets");
+            if (TAB_OF[d.place]) setTab(TAB_OF[d.place]);
+            setTimeout(() => {
+              if (d.place === "map" && d.dataset) { try { sessionStorage.setItem("samm-open-map", d.dataset); } catch (_) { /* optional */ } window.dispatchEvent(new CustomEvent("samm-open-map", { detail: { dataset: d.dataset } })); }
+              if (d.place === "stage" && d.dataset) { try { sessionStorage.setItem("samm-stage-base", d.dataset); } catch (_) { /* optional */ } window.dispatchEvent(new CustomEvent("samm-stage-base", { detail: { dataset: d.dataset } })); }
+              if (d.place === "model") { try { sessionStorage.setItem("samm-open-model", "1"); } catch (_) { /* optional */ } window.dispatchEvent(new CustomEvent("samm-open-model")); }
+              if (["gold", "silver", "bronze"].includes(d.place) && d.dataset) window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: d.dataset, layer: d.place } }));
+            }, 80);
+          };
+          try { const v = sessionStorage.getItem("samm-go"); if (v) { sessionStorage.removeItem("samm-go"); run(JSON.parse(v)); } } catch (_) { /* optional */ }
+          const on = (e) => run(e && e.detail);
+          window.addEventListener("samm-go", on); return () => window.removeEventListener("samm-go", on);
+        }, [mode]);
         const goTab = (id) => { if (DS_TABS.includes(id) && mode === "connections" && onMode) onMode("datasets"); setTab(id); };
         const [autoMsg, setAutoMsg] = useState("");
         const autoBusy = useRef(false);
@@ -5837,7 +6104,7 @@
               {mode === "connections" && <OnboardStepper phase={phase} reached={reached} onGo={goPhase} clientLabel={wizClient ? wizLabel : ""} />}
               {mode !== "connections" && (
               <div data-testid="onb-tabs" role="tablist" className="flex flex-wrap gap-2 border-b border-[#2D2D2D] pb-3">
-                {[["bronze", "Bronze", "The original files, exactly as uploaded"], ["silver", "Silver", "Converted tables"], ["links", "Links & drill-down", "Tables that belong together"], ["gold", "Gold views", "Ready to use: ask questions, publish reports"], ["describe", "Describe rules", "Write data rules or a calculated column in plain words"], ["access", "Access & review", "Which analysts see which dataset, and rows that break a rule"], ["tools", "Teach & test", "Teach SAMM and self-test"]].map(([id, label, tip]) => (
+                {[["bronze", "Bronze", "The original files, exactly as uploaded"], ["silver", "Silver", "Converted tables"], ["links", "Links & drill-down", "Tables that belong together"], ["stage", "Staging", "Build a new fact table around a base table"], ["gold", "Gold views", "Ready to use: ask questions, publish reports"], ["describe", "Describe rules", "Write data rules or a calculated column in plain words"], ["access", "Access & review", "Which analysts see which dataset, and rows that break a rule"], ["tools", "Teach & test", "Teach SAMM and self-test"]].filter(([id]) => id !== "stage" || isEngineerRole).map(([id, label, tip]) => (
                   <button key={id} role="tab" aria-selected={tab === id} title={tip} data-testid={"onb-tab-" + id} onClick={() => { setTab(id); if (id === "bronze" && !history.open) loadHistory(history.limit); }}
                     className={"px-3 py-1.5 rounded-lg text-xs font-semibold border transition " + (tab === id ? "border-amber-500 bg-amber-500/10 text-amber-300" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600 hover:text-white")}>{label}</button>
                 ))}
@@ -6078,6 +6345,7 @@
               ? <DatasetsWizard key={dsClient || acting} api={dsClient ? apiFor(dsClient) : api} role={session.identity ? session.identity.role : ""} clientLabel={(clientNames || {})[dsClient || acting] || dsClient || acting || ""} phase={dsPhase} reached={dsReached} onGo={goDs} sel={dsSel} onSel={setDsSel} onAsk={onAsk}
                   onChanged={() => { viewsChanged(); setViewsTick((n) => n + 1); }} onReports={() => onMode && onMode("dashboard")} onConnections={() => onMode && onMode("connections")} />
               : <LinksPanel key={acting} api={api} role={session.identity ? session.identity.role : ""} />)}
+            {tab === "stage" && isEngineerRole && <StagingTab key={dsClient || acting} api={dsClient ? apiFor(dsClient) : api} clientLabel={(clientNames || {})[dsClient || acting] || dsClient || acting || ""} />}
             {tab === "describe" && <VibeData key={acting} api={api} />}
             {tab === "access" && <AccessReview key={acting} api={api} role={session.identity ? session.identity.role : ""} />}
             {tab === "tools" && <CardTabs id="tools" cards={[{ id: "teach", title: "Teach SAMM", node: <TeachPanel api={api} /> }, { id: "selftest", title: "Self-test", node: <SelfTestPanel api={api} /> }]} />}
@@ -6906,6 +7174,7 @@
         useEffect(() => { if (reviewCard && messagesEndRef.current && messagesEndRef.current.scrollIntoView) messagesEndRef.current.scrollIntoView({ behavior: "smooth" }); }, [reviewCard && reviewCard.id, reviewCard && reviewCard.status]);
         const assistCtx = () => ({ history: messages.filter((x) => x.role === "user").slice(-4, -1).map((x) => String(x.text || "").slice(0, 200)), api: api2, canFix: CAN_FIX, canPublish: ["analyst", "engineer", "admin", "system_admin"].includes(role), tiles, setTiles, activeView, defaultView, client: acting || (identity && identity.tenant_id) || "", mode: "chat",
           openReport: (id) => { window.dispatchEvent(new CustomEvent("samm-open-report", { detail: { id } })); }, reportsChanged: () => {},
+          contextDataset: activeView || "", goTo: (p) => { if (activeTab !== "datasets") { try { sessionStorage.setItem("samm-go", JSON.stringify(p)); } catch (_) { /* optional */ } setActiveTab("datasets"); } else { window.dispatchEvent(new CustomEvent("samm-go", { detail: p })); } },
           isAdmin: ["admin", "system_admin"].includes(role), isSys: role === "system_admin", card: reviewCard, currentReportId: (openReport && openReport.id) || "", me: (identity && identity.email) || "", clientName: cname(acting || (identity && identity.tenant_id) || "") });
         const reviewAct = async (card, action, arg) => {
           setReviewBusy(true);
@@ -7118,7 +7387,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v81</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v83</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
