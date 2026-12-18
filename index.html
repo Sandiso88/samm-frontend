@@ -1022,13 +1022,16 @@
       // v82: instructions ("take me to the mapping stage", "build a new fact table from X", "make X the fact table"). The server only READS them;
       // going somewhere changes nothing, and changing the fact table always shows a card in the middle of the page first.
       const COMMAND_GATE = /\b(?:take\s+me|bring\s+me|send\s+me|go\s+to|goto|navigate|jump|switch\s+to|open|show\s+me|build|make|create|set|use|go\s+back|back\s+to|start)\b[\s\S]*\b(?:stag\w*|mapp?ings?|links?|linking|relationships?|drill\w*|gold|silver|bronze|access|permissions?|authori[sz]ations?|rules|describe|picture|diagram|model|connections?|upload|fact|base|suggest\w*)\b/i;
+      // v84: "show X next to this table", "compare the fact table with Y", "swap them", "close the second table"
+      const COMPARE_GATE = /\bcompare\b|\bnext\s+to\b|\bbeside\b|\balongside\b|\bside[\s-]by[\s-]side\b|^\s*(?:please\s+)?(?:swap|flip)\b|\b(?:close|hide|stop|remove)\s+(?:the\s+)?(?:second|other|comparing|comparison)\b/i;
       async function commandPlan(text, ctx) {
         let r;
-        try { r = await ctx.api({ action: "command_plan", text, context_dataset: ctx.contextDataset || "" }); } catch (_) { return null; }
+        try { r = await ctx.api({ action: "command_plan", text, context_dataset: ctx.contextDataset || "", dock_dataset: window.__sammDockDataset || "" }); } catch (_) { return null; }
         if (!r || r.kind === "none") return null;
         if (r.kind === "denied" || r.kind === "info") return { text: r.text };
         if (r.kind === "ask") return { text: r.text, chips: (r.choices || []).map((c) => ({ label: c.title, send: String(r.retry || "build a new fact table from {t}").replace("{t}", c.title) })) };
         if (r.kind === "set_fact") return { text: r.text, card: newCard("fact_set", { dataset: r.dataset, title: r.title }) };
+        if (r.kind === "compare") { if (ctx.compareTo) ctx.compareTo({ op: r.op, base: r.base || "", dataset: r.dataset || "" }); return { text: r.text }; }
         if (r.kind === "go") { if (ctx.goTo) ctx.goTo({ place: r.tab, dataset: r.dataset || "" }); return { text: r.text }; }
         return null;
       }
@@ -1041,7 +1044,7 @@
         return { text: "I read this as **" + r.steps.length + " separate questions**. **Nothing has run yet.** Tick the ones you want, then press **Keep**." + (r.dropped ? " (Only the first " + r.steps.length + " are listed; ask the rest afterwards.)" : ""), card: newCard("steps", { steps: r.steps.map((x) => ({ ...x, on: true })), dropped: r.dropped || 0 }) };
       }
       async function assistPlan(text, ctx) {
-        if (COMMAND_GATE.test(String(text || "")) && !/\bdashboard\b/i.test(text)) { const cr = await commandPlan(text, ctx); if (cr) return cr; }
+        if ((COMMAND_GATE.test(String(text || "")) || COMPARE_GATE.test(String(text || ""))) && !/\bdashboard\b/i.test(text)) { const cr = await commandPlan(text, ctx); if (cr) return cr; }
         const bc = parseBuildCommand(text);
         const ac = parseAssistCommand(text);
         if (!bc && !ac && String(text || "").length >= 25 && MULTI_GATE.test(String(text || "")) && !/\bcase\s+when\b/i.test(text)) { const sp = await stepsPlan(text, ctx); if (sp) return sp; }
@@ -2983,7 +2986,7 @@
                 {rows.length === 0
                   ? <div className="text-xs text-[#808080]">{got ? "No rows match your search." : "No rows to show."}</div>
                   : (
-                    <div className={"overflow-auto border border-[#2D2D2D] rounded-lg " + (fill ? "" : "max-h-80")}>
+                    <div data-testid={tid + "-scroll"} className={"overflow-auto border border-[#2D2D2D] rounded-lg " + (fill ? "" : "max-h-80")}>
                       <table className="w-full text-[11px] font-mono">
                         <thead><tr>{shown.map((c) => (
                           <th key={c} data-testid={isHl(c) ? tid + "-hl" : undefined} className={"text-left px-2 py-1 sticky top-0 whitespace-nowrap " + (isHl(c) ? "text-black bg-amber-400" : "text-amber-400 bg-[#1D1D1D]")}>
@@ -3010,6 +3013,16 @@
         let v = null; const subs = new Set();
         return { get: () => v, set: (c) => { const n = c || null; if (n !== v) { v = n; subs.forEach((f) => f()); } }, sub: (f) => { subs.add(f); return () => subs.delete(f); } };
       })();
+      // v84: any table row can be dragged onto the data panel to open it beside the one already there. The drag carries only the dataset id and title.
+      const SAMM_TABLE_MIME = "application/x-samm-table";
+      const tableDrag = (dataset, title) => ({
+        draggable: true,
+        onDragStart: (e) => {
+          try { e.dataTransfer.setData(SAMM_TABLE_MIME, JSON.stringify({ dataset, title: title || "" })); e.dataTransfer.setData("text/plain", title || dataset); e.dataTransfer.effectAllowed = "copy"; } catch (_) { /* some browsers refuse custom types */ }
+          window.__sammDragTable = { dataset, title: title || "" }; window.dispatchEvent(new CustomEvent("samm-table-drag", { detail: true }));
+        },
+        onDragEnd: () => { window.__sammDragTable = null; window.dispatchEvent(new CustomEvent("samm-table-drag", { detail: false })); },
+      });
       function useDockPublish(ctx) {
         const key = ctx ? ctx.key : "";
         const sig = ctx ? JSON.stringify([ctx.key, ctx.title, ctx.subtitle, ctx.dataset, ctx.dbId, ctx.dbKey, ctx.link ? [ctx.link.a, ctx.link.b] : null, ctx.after ? [ctx.after.sig, ctx.after.dirty] : null, ctx.suggested || null, ctx.kind]) : "";
@@ -3063,7 +3076,44 @@
       }
       // v71: the dock is always on once a client has chosen tables. A step that publishes its own table (a database table, a link, a mapping) takes over;
       // otherwise the dock shows the client's most recent table, with a picker to switch, on the Connections and Datasets screens.
-      function DataDock({ session, client: sidebarClient, clientNames, enabled }) {
+      // v84: the second table in the data panel. It has its own Preview / Statistics and layer tabs, search and column picker, and reads exactly what the first one reads.
+      function ComparePane({ api, dataset, title, tables, canBronze, hl, onPick, onClose, onSwap }) {
+        const staged = String(dataset).startsWith("silver_fact_");
+        const layers = canBronze && !staged ? [["silver", "Silver · converted rows"], ["bronze", "Bronze · original file"], ["gold", "Gold · business view"]] : [["gold", "Gold · business view"]];
+        const [view, setView] = useState(layers[0][0]);
+        const [sub, setSub] = useState("preview");
+        const [last, setLast] = useState(null);
+        useEffect(() => { setView(layers[0][0]); setSub("preview"); setLast(null); }, [dataset]);
+        const v = layers.some(([id]) => id === view) ? view : layers[0][0];
+        const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
+        const bt = (on) => "px-2 py-1 rounded border text-[11px] " + (on ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white");
+        return (
+          <div data-testid="dock-cmp" data-dataset={dataset} className="flex-1 min-w-0 min-h-0 flex flex-col border-l-2 border-[#3D3D3D]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
+              <span className="text-[#808080]">Compare:</span>
+              <select data-testid="dock-cmp-pick" aria-label="Choose the table to compare with" value={dataset} onChange={(e) => onPick(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[260px]">
+                {(tables.some((d) => d.dataset === dataset) ? tables : [{ dataset, title }, ...tables]).map((d) => <option key={d.dataset} value={d.dataset}>{friendlyDs(d.dataset, d.title)}</option>)}
+              </select>
+              <span data-testid="dock-cmp-summary" className="text-[#A0A0A0]">{meta}</span>
+              <span className="flex-1" />
+              {onSwap && <button data-testid="dock-swap" onClick={onSwap} title="Swap the two tables" className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded whitespace-nowrap">⇄ Swap</button>}
+              <button data-testid="dock-cmp-close" onClick={onClose} aria-label="Close the second table" className="border border-[#3D3D3D] hover:border-red-700 text-white px-2 py-0.5 rounded">✕</button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button data-testid="dock-cmp-sub-preview" aria-pressed={sub === "preview"} onClick={() => setSub("preview")} className={bt(sub === "preview")}>Preview</button>
+                <button data-testid="dock-cmp-sub-stats" aria-pressed={sub === "stats"} onClick={() => setSub("stats")} className={bt(sub === "stats")}>Statistics</button>
+                <span className="mx-1 text-[#3D3D3D]">|</span>
+                {layers.map(([id, label]) => <button key={id} data-testid={"dock-cmp-view-" + id} aria-pressed={v === id} onClick={() => setView(id)} className={bt(v === id)}>{label}</button>)}
+              </div>
+              {sub === "preview"
+                ? <RowsPreview key={dataset + "|" + v} testid="dockb" fill load={(n) => api({ action: "data_peek", dataset, layer: v, limit: n })} highlight={hl} onLoaded={setLast} />
+                : <DockStats key={dataset + "|" + v} ctx={{ key: "cmp:" + dataset, api, dataset }} view={v} last={last} />}
+            </div>
+          </div>
+        );
+      }
+      function DataDock({ session, client: sidebarClient, clientNames, enabled, role }) {
         const [pub, setPub] = useState(dockStore.get());
         useEffect(() => { setPub(dockStore.get()); return dockStore.sub(() => setPub(dockStore.get())); }, []);
         const [dc, setDc] = useState(dockClientStore.get());
@@ -3111,6 +3161,61 @@
         useEffect(() => { if (dirty && key && !autoAfter.current[key]) { autoAfter.current[key] = true; setView("after"); } }, [dirty, key]);
         const sig = ctx && ctx.after ? ctx.after.sig + "|" + withSug : "";
         useEffect(() => { const t = setTimeout(() => setDebounced(sig), 600); return () => clearTimeout(t); }, [sig]);
+        // ---- v84: a second table beside the first
+        const canBronze = ["engineer", "admin", "system_admin"].includes(role || window.__sammRole || "");
+        const [cmp, setCmp] = useState(null);
+        const [cmpLinks, setCmpLinks] = useState([]);
+        const [sync, setSync] = useState(false);
+        const [dragging, setDragging] = useState(false);
+        const [dropOn, setDropOn] = useState(false);
+        const [narrow, setNarrow] = useState(() => (window.innerWidth || 1200) < 900);
+        const rootRef = useRef(null);
+        const ctxRef = useRef(null); ctxRef.current = ctx;
+        const cmpRef = useRef(null); cmpRef.current = cmp;
+        useEffect(() => { setCmp(null); }, [client]);
+        useEffect(() => { window.__sammDockDataset = ctx && ctx.kind === "dataset" && !ctx.after ? ctx.dataset : ""; }, [ctx && ctx.dataset, ctx && ctx.kind, !!(ctx && ctx.after)]);
+        useEffect(() => { const on = () => setNarrow((window.innerWidth || 1200) < 900); window.addEventListener("resize", on); return () => window.removeEventListener("resize", on); }, []);
+        useEffect(() => { const on = (e) => { setDragging(!!(e && e.detail)); if (!(e && e.detail)) setDropOn(false); }; window.addEventListener("samm-table-drag", on); return () => window.removeEventListener("samm-table-drag", on); }, []);
+        const swapTables = () => { const c = ctxRef.current, m = cmpRef.current; if (!c || !m || !c.ambient) return; const cur = c.dataset; setAmbDs(m.dataset); setAmbClosed(""); setCmp({ dataset: cur }); };
+        const applyCompare = (d) => {        // from a drop, the picker, or the chat ("show X next to this table")
+          if (!d) return;
+          const op = d.op || "open";
+          if (op === "close") { setCmp(null); return; }
+          if (op === "swap") { swapTables(); return; }
+          if (!d.dataset) return;
+          saveCollapsed(false);
+          const c = ctxRef.current;
+          if (d.base && (!c || c.ambient) && (!c || c.dataset !== d.base)) { setAmbDs(d.base); setAmbClosed(""); }
+          const main = d.base || (c && c.dataset) || "";
+          if (main && main === d.dataset) return;          // a table next to itself says nothing
+          setCmp({ dataset: d.dataset });
+        };
+        useEffect(() => {
+          const on = (e) => applyCompare(e && e.detail);
+          window.addEventListener("samm-compare", on);
+          try { const raw = enabled ? sessionStorage.getItem("samm-compare") : null; if (raw) { sessionStorage.removeItem("samm-compare"); applyCompare(JSON.parse(raw)); } } catch (_) { /* optional */ }
+          return () => window.removeEventListener("samm-compare", on);
+        }, [enabled]);
+        const cmpOn = !!(ctx && cmp && ctx.kind === "dataset" && !ctx.after && cmp.dataset !== ctx.dataset);
+        useEffect(() => {
+          if (!cmpOn || !ctx || !ctx.api) { setCmpLinks([]); return undefined; }
+          let stop = false;
+          ctx.api({ action: "links_list" }).then((r) => { if (!stop) setCmpLinks((r && r.links) || []); }).catch(() => { if (!stop) setCmpLinks([]); });
+          return () => { stop = true; };
+        }, [cmpOn, ctx && ctx.dataset, cmp && cmp.dataset]);
+        useEffect(() => {          // "Scroll together": the rows of the two tables move as one
+          if (!sync || !cmpOn) return undefined;
+          const root = rootRef.current; if (!root) return undefined;
+          let until = 0;
+          const on = (e) => {
+            const el = e.target; const id = el && el.getAttribute ? el.getAttribute("data-testid") : "";
+            if (id !== "dock-scroll" && id !== "dockb-scroll") return;
+            if (Date.now() < until) return;
+            const other = root.querySelector("[data-testid=" + (id === "dock-scroll" ? "dockb-scroll" : "dock-scroll") + "]");
+            if (other && Math.abs(other.scrollTop - el.scrollTop) > 1) { until = Date.now() + 60; other.scrollTop = el.scrollTop; }
+          };
+          root.addEventListener("scroll", on, true); return () => root.removeEventListener("scroll", on, true);
+        }, [sync, cmpOn]);
         if (!ctx) return null;
         const startDrag = (e) => {
           e.preventDefault(); const sy = e.clientY, sh = hRef.current; let raw = sh;
@@ -3154,10 +3259,35 @@
         const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
         const hlFn = (res) => (view === "a" ? ctx.link.a.column : view === "b" ? ctx.link.b.column : view === "linked" && res ? [res.a_key, res.b_key] : null);
         const rowCls = (r) => (view === "after" && r.dq_flags ? "bg-red-900/20" : view === "linked" && r.link_status === "no match" ? "bg-red-900/20" : view === "linked" && r.link_status === "blank" ? "opacity-60" : "");
+        const linkBetween = cmpOn ? cmpLinks.find((l) => l && l.status === "approved" && l.a && l.b && ((l.a.dataset === ctx.dataset && l.b.dataset === cmp.dataset) || (l.b.dataset === ctx.dataset && l.a.dataset === cmp.dataset))) : null;
+        const mainHl = linkBetween ? (linkBetween.a.dataset === ctx.dataset ? linkBetween.a.column : linkBetween.b.column) : null;
+        const cmpHl = linkBetween ? (linkBetween.a.dataset === cmp.dataset ? linkBetween.a.column : linkBetween.b.column) : null;
+        const cmpTitle = cmpOn ? friendlyDs(cmp.dataset, (dsList.find((d) => d.dataset === cmp.dataset) || {}).title) : "";
+        const linkNote = cmpOn ? (linkBetween ? "Linked: " + ctx.title + "." + mainHl + " = " + cmpTitle + "." + cmpHl + " (approved link). The linked columns are highlighted in both tables." : "No approved link between these two tables, so no columns are highlighted.") : "";
+        const canCompare = ctx.kind === "dataset" && !ctx.after;
+        const tableBits = (<>
+              <span className="text-[#808080]">Table:</span>
+              {ctx.ambient && dsList.length > 1
+                ? <select data-testid="dock-table-pick" aria-label="Choose the table to show" value={ctx.dataset} onChange={(e) => setAmbDs(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[260px]">{dsList.map((d) => <option key={d.dataset} value={d.dataset}>{friendlyDs(d.dataset, d.title)}</option>)}</select>
+                : <b data-testid="dock-title" className="text-white">{ctx.title}</b>}
+              {ctx.subtitle && <><span className="text-[#808080]">{ctx.kind === "db" ? "Database:" : "Dataset:"}</span><span data-testid="dock-source" className="font-mono text-[#A0A0A0] truncate max-w-[35%]">{ctx.subtitle}</span></>}
+              <span data-testid="dock-summary" className="text-[#A0A0A0]">{meta}</span>
+        </>);
+        const dropProps = canCompare ? {
+          onDragOver: (e) => { const has = (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes(SAMM_TABLE_MIME)) || window.__sammDragTable; if (has) { e.preventDefault(); try { e.dataTransfer.dropEffect = "copy"; } catch (_) { /* fine */ } if (!dropOn) setDropOn(true); } },
+          onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDropOn(false); },
+          onDrop: (e) => {
+            let d = null;
+            try { const raw = e.dataTransfer.getData(SAMM_TABLE_MIME); if (raw) d = JSON.parse(raw); } catch (_) { /* use the shared copy */ }
+            d = d || window.__sammDragTable;
+            if (d && d.dataset) { e.preventDefault(); applyCompare({ dataset: d.dataset }); }
+            setDropOn(false); setDragging(false); window.__sammDragTable = null;
+          },
+        } : {};
         if (collapsed) {
           // v73: hidden = one slim line that cannot wrap, so the button to bring the data back is always on the screen
           return (
-            <div data-testid="data-dock" data-collapsed="yes" onClick={() => saveCollapsed(false)} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex items-center gap-3 px-3 text-xs cursor-pointer overflow-hidden" style={{ height: 36 }}>
+            <div data-testid="data-dock" data-collapsed="yes" {...dropProps} onClick={() => saveCollapsed(false)} className={"flex-none border-t-2 bg-[#161616] flex items-center gap-3 px-3 text-xs cursor-pointer overflow-hidden " + (dropOn ? "border-amber-400" : "border-[#3D3D3D]")} style={{ height: 36 }}>
               <button data-testid="dock-collapse" onClick={(e) => { e.stopPropagation(); saveCollapsed(false); }} className="flex-none whitespace-nowrap border border-amber-600 text-amber-300 hover:bg-amber-500/10 px-2 py-0.5 rounded">Show the data ▲</button>
               <span data-testid="dock-hidden-label" className="min-w-0 truncate text-[#A0A0A0]">{[dockClientName, ctx.title].filter(Boolean).join(" · ")}</span>
             </div>
@@ -3165,22 +3295,30 @@
         }
         const bt = (on) => "px-2 py-1 rounded border text-[11px] " + (on ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white");
         return (
-          <div data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} className="flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: h }}>
+          <div ref={rootRef} data-testid="data-dock" data-collapsed={collapsed ? "yes" : "no"} data-compare={cmpOn ? "yes" : "no"} {...dropProps} className="relative flex-none border-t-2 border-[#3D3D3D] bg-[#161616] flex flex-col min-h-0" style={{ height: h }}>
+            {canCompare && dragging && <div data-testid="dock-drop" className={"absolute inset-0 z-10 flex items-center justify-center text-sm pointer-events-none border-2 border-dashed rounded " + (dropOn ? "border-amber-300 bg-amber-500/20 text-amber-100" : "border-amber-500/60 bg-amber-500/5 text-amber-200")}>Drop here to compare it with {ctx.title}</div>}
             <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
               {dockClientName && <><span className="text-[#808080]">Client:</span><b data-testid="dock-client" className="text-amber-300">{dockClientName}</b></>}
-              <span className="text-[#808080]">Table:</span>
-              {ctx.ambient && dsList.length > 1
-                ? <select data-testid="dock-table-pick" aria-label="Choose the table to show" value={ctx.dataset} onChange={(e) => setAmbDs(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[260px]">{dsList.map((d) => <option key={d.dataset} value={d.dataset}>{friendlyDs(d.dataset, d.title)}</option>)}</select>
-                : <b data-testid="dock-title" className="text-white">{ctx.title}</b>}
-              {ctx.subtitle && <><span className="text-[#808080]">{ctx.kind === "db" ? "Database:" : "Dataset:"}</span><span data-testid="dock-source" className="font-mono text-[#A0A0A0] truncate max-w-[35%]">{ctx.subtitle}</span></>}
-              <span data-testid="dock-summary" className="text-[#A0A0A0]">{meta}</span>
+              {!cmpOn && tableBits}
+              {canCompare && !cmpOn && dsList.length > 1 && (
+                <select data-testid="dock-compare-pick" aria-label="Compare with another table" value="" onChange={(e) => { if (e.target.value) applyCompare({ dataset: e.target.value }); }} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[200px]">
+                  <option value="">Compare with…</option>
+                  {dsList.filter((d) => d.dataset !== ctx.dataset).map((d) => <option key={d.dataset} value={d.dataset}>{friendlyDs(d.dataset, d.title)}</option>)}
+                </select>
+              )}
+              {canCompare && !cmpOn && dsList.length > 1 && <span data-testid="dock-compare-hint" className="text-[11px] text-[#707070]">or drag a table here</span>}
+              {cmpOn && <label data-testid="dock-sync-label" className="flex items-center gap-1 text-[11px] text-[#C0C0C0]"><input data-testid="dock-sync" type="checkbox" checked={sync} onChange={(e) => setSync(e.target.checked)} /> Scroll together</label>}
               <span className="flex-1" />
               <button data-testid="dock-collapse" onClick={() => saveCollapsed(true)} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded whitespace-nowrap">Hide ▼</button>
               {ctx.onClose && <button data-testid="dock-close" onClick={() => { const c = ctx; dockStore.clear(c.key); c.onClose(); }} aria-label="Close the data panel" className="border border-[#3D3D3D] hover:border-red-700 text-white px-2 py-0.5 rounded">✕</button>}
             </div>
+            {cmpOn && linkNote && <div data-testid="dock-cmp-link" className="flex-none px-3 py-1 text-[11px] text-[#A0A0A0] border-b border-[#2D2D2D]">{linkNote}</div>}
+            <div className={"flex-1 min-h-0 flex " + (narrow ? "flex-col" : "flex-row")}>
+            <div data-testid="dock-main-pane" className="flex-1 min-h-0 min-w-0 flex flex-col">
+            {cmpOn && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">{tableBits}</div>}
             {(
-              <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
+              <div className="flex-1 min-h-0 min-w-0 overflow-auto p-3 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <button data-testid="dock-sub-preview" aria-pressed={sub === "preview"} onClick={() => setSub("preview")} className={bt(sub === "preview")}>Preview</button>
                   <button data-testid="dock-sub-stats" aria-pressed={sub === "stats"} onClick={() => setSub("stats")} className={bt(sub === "stats")}>Statistics</button>
@@ -3192,10 +3330,13 @@
                 </div>
                 {(view === "after" || view === "linked") && sub === "preview" && <div data-testid="dock-preview-banner" className="text-[11px] text-amber-200 bg-[#241E10] border border-amber-800 rounded px-2 py-1">{view === "after" ? "Preview only: nothing is saved until you press Approve. Changed fields are tagged, and rows that break a rule are shaded red." : "Preview only: nothing is linked until you approve. Rows with no match in the other table are shaded red."}</div>}
                 {sub === "preview"
-                  ? <RowsPreview key={key + "|" + view} testid="dock" fill resetKey={view === "after" ? debounced : ""} load={loader} highlight={hlFn} tags={tagsFor} rowClass={rowCls} hideCols={view === "after" ? ["tenant_id", "dataset", "source_file"] : []} onLoaded={setLast} />
+                  ? <RowsPreview key={key + "|" + view} testid="dock" fill resetKey={view === "after" ? debounced : ""} load={loader} highlight={(res) => hlFn(res) || mainHl} tags={tagsFor} rowClass={rowCls} hideCols={view === "after" ? ["tenant_id", "dataset", "source_file"] : []} onLoaded={setLast} />
                   : <DockStats key={key + "|" + view} ctx={ctx} view={view} last={last} />}
               </div>
             )}
+            </div>
+            {cmpOn && <ComparePane api={ctx.api} dataset={cmp.dataset} title={cmpTitle} tables={dsList} canBronze={canBronze} hl={cmpHl} onPick={(d) => setCmp({ dataset: d })} onClose={() => setCmp(null)} onSwap={ctx.ambient ? swapTables : null} />}
+            </div>
           </div>
         );
       }
@@ -3869,7 +4010,7 @@
                 <div key={kind} data-testid={"silver-group-" + kind} className="space-y-2">
                   <div className="text-xs font-bold text-white">{head} <span className="font-normal text-[#808080]">· {line}</span></div>
                   {list.map((d) => (
-                    <div key={d.dataset} data-testid="silver-row" className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1D1D1D] space-y-2">
+                    <div key={d.dataset} data-testid="silver-row" data-dataset={d.dataset} {...tableDrag(d.dataset, d.title || friendlyDs(d.dataset))} className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1D1D1D] space-y-2">
                       <div className="flex flex-wrap items-center gap-3 text-xs">
                         <span className="font-mono text-amber-400" title={d.dataset}>{d.title || friendlyDs(d.dataset)}</span>
                         <span className="text-[#808080]">{kindLine(d)} · updated {String(d.updated || "").slice(0, 10)}</span>
@@ -3979,7 +4120,7 @@
             {note && <div data-testid="gold-note" className="text-xs text-green-300">{note}</div>}
             {rows && rows.length === 0 && <div className="text-xs text-[#808080]">No Gold views yet.</div>}
             {(rows || []).map((d) => (
-              <div key={d.dataset} data-testid="gold-row" className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1D1D1D] space-y-2">
+              <div key={d.dataset} data-testid="gold-row" data-dataset={d.dataset} {...tableDrag(d.dataset, d.title || friendlyDs(d.dataset))} className="border border-[#2D2D2D] rounded-lg p-3 bg-[#1D1D1D] space-y-2">
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                   <span className="font-mono text-amber-400" title={d.view}>{d.title || d.view}</span>
                   <span className="text-[#808080]">owner {d.owner || "none"}{d.built_at ? " · built " + String(d.built_at).slice(0, 10) : ""}</span>
@@ -5398,7 +5539,7 @@
                       {list.map((d) => {
                         const m = meta[d.ds] || {};
                         return (
-                          <label key={d.ds} data-testid="choose-row" title={d.ds} className="flex flex-wrap items-center gap-x-2 px-2 py-1 border border-[#262626] rounded cursor-pointer hover:border-[#3D3D3D] text-xs">
+                          <label key={d.ds} data-testid="choose-row" data-dataset={d.ds} title={d.ds} {...tableDrag(d.ds, nice(m.label || d.title || (d.view && titleOf(d.view)) || friendlyDs(d.ds)))} className="flex flex-wrap items-center gap-x-2 px-2 py-1 border border-[#262626] rounded cursor-pointer hover:border-[#3D3D3D] text-xs">
                             <input type="checkbox" data-testid="choose-tick" checked={chosen.includes(d.ds)} onChange={() => onToggle(d.ds)} />
                             <span className="text-white font-semibold">{nice(m.label || d.title || (d.view && titleOf(d.view)) || friendlyDs(d.ds))}</span>
                             <span className="text-[#808080]">{m.source === "database" ? "database" : "files"}{m.combined || d.kind === "combined" ? " · combined" : ""}{m.links ? " · " + m.links + " approved link(s)" : ""}</span>
@@ -7174,7 +7315,7 @@
         useEffect(() => { if (reviewCard && messagesEndRef.current && messagesEndRef.current.scrollIntoView) messagesEndRef.current.scrollIntoView({ behavior: "smooth" }); }, [reviewCard && reviewCard.id, reviewCard && reviewCard.status]);
         const assistCtx = () => ({ history: messages.filter((x) => x.role === "user").slice(-4, -1).map((x) => String(x.text || "").slice(0, 200)), api: api2, canFix: CAN_FIX, canPublish: ["analyst", "engineer", "admin", "system_admin"].includes(role), tiles, setTiles, activeView, defaultView, client: acting || (identity && identity.tenant_id) || "", mode: "chat",
           openReport: (id) => { window.dispatchEvent(new CustomEvent("samm-open-report", { detail: { id } })); }, reportsChanged: () => {},
-          contextDataset: activeView || "", goTo: (p) => { if (activeTab !== "datasets") { try { sessionStorage.setItem("samm-go", JSON.stringify(p)); } catch (_) { /* optional */ } setActiveTab("datasets"); } else { window.dispatchEvent(new CustomEvent("samm-go", { detail: p })); } },
+          contextDataset: activeView || "", compareTo: (d) => { if (activeTab !== "datasets" && activeTab !== "connections") { try { sessionStorage.setItem("samm-compare", JSON.stringify(d)); } catch (_) { /* optional */ } setActiveTab("datasets"); } else { window.dispatchEvent(new CustomEvent("samm-compare", { detail: d })); } }, goTo: (p) => { if (activeTab !== "datasets") { try { sessionStorage.setItem("samm-go", JSON.stringify(p)); } catch (_) { /* optional */ } setActiveTab("datasets"); } else { window.dispatchEvent(new CustomEvent("samm-go", { detail: p })); } },
           isAdmin: ["admin", "system_admin"].includes(role), isSys: role === "system_admin", card: reviewCard, currentReportId: (openReport && openReport.id) || "", me: (identity && identity.email) || "", clientName: cname(acting || (identity && identity.tenant_id) || "") });
         const reviewAct = async (card, action, arg) => {
           setReviewBusy(true);
@@ -7387,7 +7528,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v83</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v84</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -7544,7 +7685,7 @@
                   )
                 )}
               </div>
-              <DataDock session={session} client={acting || identity.tenant_id} clientNames={clientNames} enabled={!demo && (activeTab === "connections" || activeTab === "datasets")} />
+              <DataDock session={session} role={identity.role} client={acting || identity.tenant_id} clientNames={clientNames} enabled={!demo && (activeTab === "connections" || activeTab === "datasets")} />
             </div>
 
             {panelVisible && chatMin && (
