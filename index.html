@@ -732,10 +732,26 @@
         const t = String(text || "").trim().replace(/[.!]+$/, "");
         let m = /^(?:(?:please|kindly)\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:(?:please|kindly)\s+)?(?:build|make|create|generate|set\s+up|put\s+together)\s+(?:me\s+)?(?:a\s+|an\s+|my\s+|the\s+)?(?:new\s+)?dashboard\s*(?:of|with|showing|that\s+shows|for|about|on|:|-)?\s*(.+)$/i.exec(t);
         if (m && m[1].trim().length > 2) return { kind: "dashboard", text: m[1].trim() };
-        m = /^(?:please\s+)?(?:add|create|set\s+up|make)\s+(?:a\s+|an\s+|new\s+)*(?:data\s+)?(?:quality\s+)?rules?\s*(?:(?:in|on|for)\s+([^:]{2,60}?)\s*:)?\s*(?:that|:|saying|so\s+that|where)?\s*(.{4,})$/i.exec(t);
+        if (/\bcase\s+when\b/i.test(t) && /\bend\b/i.test(t) && /\bthen\b/i.test(t)) {       // v80: a pasted CASE WHEN ... END expression
+          const pm = /^(?:please\s+)?(?:(?:in|on|for)\s+([^:\n]{2,60}?)\s*:\s*)?([\s\S]+)$/i.exec(t);
+          return { kind: "rule", dataset: ((pm && pm[1]) || "").trim(), text: ((pm && pm[2]) || t).trim() };
+        }
+        m = /^(?:please\s+)?(?:add|create|set\s+up|make)\s+(?:a\s+|an\s+|new\s+)*(?:data\s+)?(?:quality\s+)?rules?\s*(?:(?:in|on|for)\s+([^:]{2,60}?)\s*:)?\s*(?:that|:|saying|so\s+that|where)?\s*([\s\S]{4,})$/i.exec(t);
         if (m) return { kind: "rule", dataset: (m[1] || "").trim(), text: m[2].trim() };
-        m = /^(?:please\s+)?(?:in\s+([^:]{2,60}?)\s*:\s*)?(add\s+(?:a|an)\s+(?:new\s+)?(?:calculated\s+)?(?:column|field)\b.{4,})$/i.exec(t);
+        m = /^(?:please\s+)?(?:in\s+([^:]{2,60}?)\s*:\s*)?(add\s+(?:a|an)\s+(?:new\s+)?(?:calculated\s+)?(?:column|field)\b[\s\S]{4,})$/i.exec(t);
         if (m) return { kind: "rule", dataset: (m[1] || "").trim(), text: m[2].trim() };
+        return null;
+      }
+      function parseTableSearch(text) {
+        const t = String(text || "").trim().replace(/[.!?]+$/, "");
+        let m = /^(?:(?:please|kindly)\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:(?:please|kindly)\s+)?(?:search|look)\s+(?:for\s+)?(?:a\s+|an\s+|the\s+|any\s+)?(?:(?:tables?|columns?)\s*(?:called|named|with|containing|that\s+(?:has|have|contains?)|about|for|:|-)?\s*)?(.{2,})$/i.exec(t);
+        if (m) return { q: m[1].trim() };
+        m = /^(?:(?:please|kindly)\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:(?:please|kindly)\s+)?find\s+(?:me\s+)?(?:a\s+|the\s+|any\s+|all\s+)?(?:tables?\s+(?:with|containing|that\s+(?:has|have|contains?)|having)|columns?\s+(?:called|named)?)\s*(.{2,})$/i.exec(t);
+        if (m) return { q: m[1].trim() };
+        m = /^(?:which|what)\s+tables?\s+(?:have|has|contain|contains|include|includes|are\s+about)\s+(?:a\s+|an\s+|the\s+)?(?:columns?\s+)?(?:called\s+|named\s+)?(.{2,})$/i.exec(t);
+        if (m) return { q: m[1].trim() };
+        m = /^where\s+(?:is|are)\s+(?:the\s+)?(.{2,}?)\s+tables?$/i.exec(t);
+        if (m) return { q: m[1].trim() };
         return null;
       }
       function parseAssistCommand(text) {
@@ -777,9 +793,10 @@
         return { tiles: out.filter((r) => r && r.tile).map((r) => r.tile), asks: out.filter((r) => r && r.ask).map((r) => r.ask), fails: out.filter((r) => r && r.fail).map((r) => r.fail) };
       }
       async function planRulesCard(base, ctx, prev) {
-        const plan = await ctx.api({ action: "vibe_data_plan", dataset: base.dataset || undefined, view: base.dataset ? undefined : (ctx.activeView || ctx.defaultView || undefined), text: base.text });
+        const plan = await ctx.api({ action: "vibe_data_plan", dataset: base.dataset || undefined, view: base.dataset ? undefined : (ctx.activeView || ctx.defaultView || undefined), text: base.text, history: (ctx.history || []).length ? ctx.history : undefined });
         const ds = plan.dataset || base.dataset;
-        return newCard("rules", { ...(prev ? { id: prev.id } : {}), dataset: ds, title: friendlyDs(ds), text: base.text, plan });
+        // when the language layer reworded the request, Apply uses the reworded rule sentences that were shown, so what is applied is what was reviewed
+        return newCard("rules", { ...(prev ? { id: prev.id } : {}), dataset: ds, title: friendlyDs(ds), text: plan.use_text || base.text, plan });
       }
       // ===== v52: republish a report. The numbers are asked again on today's data; the person reviews, then presses Keep.
       const rpNorm = (rows) => JSON.stringify((rows || []).slice(0, 60).map((r) => Object.fromEntries(Object.entries(r || {}).map(([k, v]) => [k, v == null ? "" : String(v)]))));
@@ -1009,6 +1026,15 @@
         { const rp = parseRepublishCommand(text, ctx); if (rp) { const r = await republishPlan(rp, ctx); if (r) return r; } }
         // ---- people and clients (Administrators)
         { const ad = parseAdminCommand(text); if (ad && !(bc && bc.kind === "rule")) { const r = await adminPlan(ad, ctx); if (r) return r; } }
+        // ---- v80: search for a table
+        if (!(bc && bc.kind === "rule")) {
+          const ts = parseTableSearch(text);
+          if (ts) {
+            const r = await ctx.api({ action: "table_search", q: ts.q });
+            if (!r.matches.length) return { text: "I found no table for \"" + ts.q + "\" that you can see. Try part of the table name, a column name or the client name." };
+            return { text: "I found " + r.matches.length + (r.more ? "+" : "") + " table" + (r.matches.length === 1 ? "" : "s") + ". Press **Show** to open one in the data bar.", card: newCard("tables", { q: ts.q, matches: r.matches, more: r.more || 0 }) };
+          }
+        }
         // ---- rules (Data Engineers)
         if (bc && bc.kind === "rule") {
           if (!ctx.canFix) return { text: "Changing a dataset's data rules is for Data Engineers. Ask yours to add this rule, or ask me a question about the data instead." };
@@ -1138,6 +1164,10 @@
             return { card: { ...card, status: "done", doneText: made.length + " tile(s) added to your dashboard." }, text: "Done. " + made.length + " tile(s) added to your dashboard.", openDashboard: true };
           }
         }
+        if (card.kind === "tables" && action === "show") {
+          window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: arg.dataset, layer: arg.layer || "gold" } }));
+          return { card: { ...card, shown: arg.dataset + "|" + (arg.layer || "gold") } };
+        }
         if (card.kind === "rules") {
           if (action === "pick") return { card: await planRulesCard({ dataset: card.dataset, text: card.text.split(arg.was).join(arg.now) }, ctx, card) };
           if (action === "keep") {
@@ -1236,9 +1266,10 @@
             <div className="space-y-1 text-xs">
               {card.plan.lines.length > 0 && <div className="text-white font-semibold">SAMM understood these rules for {card.title}:</div>}
               {card.plan.lines.map((l, i) => <div key={i} data-testid="chat-rule-line" className="text-[#D0D0D0]">• {l}</div>)}
+              {(card.plan.notes || []).map((x, i) => <div key={"n" + i} data-testid="chat-rule-note" className="text-sky-200">Note: {x}</div>)}
               {card.plan.skipped.map((k, i) => (
                 <div key={"s" + i} data-testid="chat-rule-skipped" className="text-amber-200">Not understood: "{k.text}". {k.why}
-                  {Array.isArray(k.choices) && k.choices.length > 0 && <div className="flex flex-wrap gap-2 mt-1">{k.choices.map((c) => <button key={c.label} data-testid="chat-rule-choice" disabled={busy} onClick={() => onAct(card, "pick", { was: k.text, now: c.text })} className="text-xs border border-[#3D3D3D] hover:border-amber-500 text-[#D0D0D0] px-3 py-1 rounded-full disabled:opacity-50">{c.label}</button>)}</div>}
+                  {Array.isArray(k.choices) && k.choices.length > 0 && <div className="flex flex-wrap gap-2 mt-1">{k.choices.map((c) => <button key={c.label} data-testid="chat-rule-choice" disabled={busy} onClick={() => onAct(card, "pick", { was: c.was || k.text, now: c.now != null ? c.now : c.text })} className="text-xs border border-[#3D3D3D] hover:border-amber-500 text-[#D0D0D0] px-3 py-1 rounded-full disabled:opacity-50">{c.label}</button>)}</div>}
                 </div>
               ))}
               {card.plan.lines.length > 0 && card.plan.can_apply === false && <div data-testid="chat-rule-blocked" className="text-amber-200">You can preview this, but not apply it. {card.plan.cannot_apply_reason}</div>}
@@ -1246,6 +1277,20 @@
             </div>
           );
           footer = !done && <div className="flex gap-2">{card.plan.lines.length > 0 && card.plan.can_apply !== false && <button data-testid="chat-rule-apply" disabled={busy} onClick={() => onAct(card, "keep")} className="border border-[#8ef4b2] text-[#8ef4b2] text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">Apply {card.plan.lines.length} rule(s)</button>}{discardBtn}</div>;
+        } else if (card.kind === "tables") {
+          body = (
+            <div className="space-y-2">
+              <div className="text-xs text-white font-semibold">Tables for "{card.q}"</div>
+              {card.matches.map((m) => (
+                <div key={m.dataset} data-testid="card-table" className="flex flex-wrap items-center gap-2 border border-[#2c385d] rounded-xl p-2 bg-white/5">
+                  <div className="min-w-0 flex-1"><div className="text-xs font-semibold text-white truncate">{m.title}</div><div className="text-[10px] text-[#78869b]">{m.dataset}{m.columns != null ? " · " + m.columns + " columns" : ""}{m.matched_on && m.matched_on.length ? " · matched on " + m.matched_on.join(", ") : ""}{m.not_in_gold ? " · not in Gold yet" : ""}</div></div>
+                  {m.layers.map((ly) => <button key={ly} data-testid={"card-table-show-" + ly} onClick={() => onAct(card, "show", { dataset: m.dataset, layer: ly })} className={"text-xs border px-2 py-1 rounded-lg " + (card.shown === m.dataset + "|" + ly ? "border-[#8ef4b2] text-[#8ef4b2]" : "border-[#3D3D3D] text-[#D0D0D0] hover:border-amber-500")}>Show {ly}</button>)}
+                </div>
+              ))}
+              {card.more > 0 && <div className="text-[10px] text-[#78869b]">{card.more} more. Add more words to narrow it down.</div>}
+            </div>
+          );
+          footer = !done && <div className="flex gap-2">{discardBtn}</div>;
         } else if (card.kind === "open_report") {
           body = <div className="space-y-2">{card.matches.map((m) => <div key={m.id} data-testid="card-report" className="flex items-center gap-2 border border-[#2c385d] rounded-xl p-2 bg-white/5"><div className="min-w-0"><div className="text-xs font-semibold text-white truncate">{m.title}</div><div className="text-[10px] text-[#78869b]">{m.tiles} tile(s)</div></div><button data-testid="card-open" onClick={() => onAct(card, "open", m.id)} className="ml-auto border border-[#8ef4b2] text-[#8ef4b2] text-xs px-3 py-1 rounded-lg">Open</button></div>)}</div>;
         } else if (card.kind === "republish") {
@@ -2422,8 +2467,9 @@
                     return (
                       <div key={r.id} data-testid="rule-row" className="flex flex-wrap items-center gap-2 text-xs bg-[#151515] border border-[#2D2D2D] rounded-md p-2">
                         <span className={"px-2 py-0.5 rounded text-[10px] font-mono " + (r.cls === "technical" ? "bg-blue-900 text-blue-200" : "bg-purple-900 text-purple-200")}>{r.cls}</span>
-                        <span className="font-mono text-white">{r.kind === "constant" ? "(new field)" : r.column}</span>
+                        <span className="font-mono text-white">{r.kind === "constant" ? "(new field)" : r.kind === "case_map" ? (r.name || "(new field)") : r.column}</span>
                         <span className="text-[#A0A0A0]">{label(r)}</span>
+                        {r.kind === "case_map" && <span data-testid="case-map-text" className="basis-full text-[11px] text-[#C0C0C0] leading-relaxed">{r.description}</span>}
                         {r.kind === "range" && (<>
                           <input aria-label={"Minimum for " + r.id} type="number" disabled={dis} value={r.params.min == null ? "" : r.params.min} onChange={(e) => setParam(i, "min", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-20"} placeholder="min" />
                           <input aria-label={"Maximum for " + r.id} type="number" disabled={dis} value={r.params.max == null ? "" : r.params.max} onChange={(e) => setParam(i, "max", e.target.value === "" ? null : Number(e.target.value))} className={inp + " w-20"} placeholder="max" />
@@ -2506,7 +2552,7 @@
         );
 
         if (layout === "steps") {
-          const CALC = ["derive", "constant"];
+          const CALC = ["derive", "constant", "case_map"];
           const clsOf = (r) => r.cls || (pm.rule_kinds[r.kind] || {}).cls || "business";
           const idxd = rules.map((r, i) => [r, i]);
           const dataRules = idxd.filter(([r]) => !CALC.includes(r.kind) && clsOf(r) === "technical");
@@ -2985,6 +3031,11 @@
           : null;
         const ctx = pub || ambCtx;
         const [collapsed, , saveCollapsed] = usePersisted("samm-dock-collapsed", false);   // v73: remembered
+        const wantLayer = useRef("");
+        useEffect(() => {         // v80: "Show gold" on a table search result
+          const on = (e) => { const d = (e && e.detail) || {}; if (!d.dataset) return; wantLayer.current = d.layer || ""; setAmbDs(d.dataset); setAmbClosed(""); saveCollapsed(false); if (d.layer) setView(d.layer); };
+          window.addEventListener("samm-show-table", on); return () => window.removeEventListener("samm-show-table", on);
+        }, []);
         const [h, setH] = useState(() => { try { const v = Number(localStorage.getItem("samm-dock-h")); if (v >= 160) return v; } catch (_) { /* no storage */ } return Math.round((window.innerHeight || 800) * 0.4); });
         const hRef = useRef(h); hRef.current = h;
         const [viewRaw, setView] = useState("");
@@ -2994,7 +3045,7 @@
         const [withSug, setWithSug] = useState(true);
         const autoAfter = useRef({});
         const key = ctx ? ctx.key : "";
-        useEffect(() => { if (!ctx) return; setView(ctx.defaultView || (ctx.kind === "db" ? "source" : ctx.kind === "link" ? "linked" : "silver")); setSub("preview"); setLast(null); }, [key]);
+        useEffect(() => { if (!ctx) return; const wl = wantLayer.current; wantLayer.current = ""; setView(wl || ctx.defaultView || (ctx.kind === "db" ? "source" : ctx.kind === "link" ? "linked" : "silver")); setSub("preview"); setLast(null); }, [key]);
         const dirty = !!(ctx && ctx.after && ctx.after.dirty);
         useEffect(() => { if (dirty && key && !autoAfter.current[key]) { autoAfter.current[key] = true; setView("after"); } }, [dirty, key]);
         const sig = ctx && ctx.after ? ctx.after.sig + "|" + withSug : "";
@@ -6683,6 +6734,10 @@
         const [openReport, setOpenReport] = useState(null);   // the report last opened: { id, title, accent }
         const messagesRef = useRef(messages);
         messagesRef.current = messages;
+        useEffect(() => {          // v80: "Show ..." on a table search result: the data bar lives on the Datasets screen
+          const show = () => setActiveTab((cur) => (cur === "connections" || cur === "datasets" ? cur : "datasets"));
+          window.addEventListener("samm-show-table", show); return () => window.removeEventListener("samm-show-table", show);
+        }, []);
         useEffect(() => {
           const ask = (e) => {
             const d = e.detail || {};
@@ -6771,7 +6826,7 @@
         }, [panelVisible, wide, chatSize, hidden]);
         useEffect(() => { if (midEl && reviewCard && reviewCard.status !== "done" && midEl.scrollIntoView) midEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [reviewCard && reviewCard.id, !!midEl]);
         useEffect(() => { if (reviewCard && messagesEndRef.current && messagesEndRef.current.scrollIntoView) messagesEndRef.current.scrollIntoView({ behavior: "smooth" }); }, [reviewCard && reviewCard.id, reviewCard && reviewCard.status]);
-        const assistCtx = () => ({ api: api2, canFix: CAN_FIX, canPublish: ["analyst", "engineer", "admin", "system_admin"].includes(role), tiles, setTiles, activeView, defaultView, client: acting || (identity && identity.tenant_id) || "", mode: "chat",
+        const assistCtx = () => ({ history: messages.filter((x) => x.role === "user").slice(-4, -1).map((x) => String(x.text || "").slice(0, 200)), api: api2, canFix: CAN_FIX, canPublish: ["analyst", "engineer", "admin", "system_admin"].includes(role), tiles, setTiles, activeView, defaultView, client: acting || (identity && identity.tenant_id) || "", mode: "chat",
           openReport: (id) => { window.dispatchEvent(new CustomEvent("samm-open-report", { detail: { id } })); }, reportsChanged: () => {},
           isAdmin: ["admin", "system_admin"].includes(role), isSys: role === "system_admin", card: reviewCard, currentReportId: (openReport && openReport.id) || "", me: (identity && identity.email) || "", clientName: cname(acting || (identity && identity.tenant_id) || "") });
         const reviewAct = async (card, action, arg) => {
@@ -6982,7 +7037,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v79</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v80</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -7220,7 +7275,7 @@
                     )}
                   </div>
                   <div className="flex gap-2">
-                    <input aria-label="Ask a question" data-testid="drawer-input" value={input} onChange={(e) => setInput(e.target.value)} disabled={isLoading} placeholder="Describe what you want..." className="flex-1 bg-[#1b2547] border border-[#2c385d] rounded-lg py-2 px-3 text-sm text-white focus:outline-none focus:border-[#8ef4b2] disabled:opacity-50" />
+                    <textarea aria-label="Ask a question" data-testid="drawer-input" rows={Math.max(1, Math.min(8, String(input).split("\n").length + (String(input).length > 160 ? Math.floor(String(input).length / 160) : 0)))} maxLength={20000} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); if (e.currentTarget.form && e.currentTarget.form.requestSubmit) e.currentTarget.form.requestSubmit(); } }} disabled={isLoading} placeholder="Describe what you want, or paste code. Shift+Enter starts a new line." className="flex-1 resize-none bg-[#1b2547] border border-[#2c385d] rounded-lg py-2 px-3 text-sm text-white focus:outline-none focus:border-[#8ef4b2] disabled:opacity-50" />
                     <button type="submit" data-testid="drawer-send" disabled={isLoading || !input.trim()} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm px-3 rounded-lg">Send</button>
                   </div>
                 </form>
