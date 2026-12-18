@@ -5397,6 +5397,78 @@
       }
 
       // v62: Datasets > Links & drill-down is the guided flow after the data is in Bronze: Link, Map & calculate, Move to reporting.
+      // ===== v81: the tables built around the fact table. SAMM suggests the fact table (the one pointing at the most others); an engineer can choose another.
+      function DataModelPicture({ api, role, clientLabel }) {
+        const [open, setOpen] = useState(() => { try { return sessionStorage.getItem("samm-open-model") === "1"; } catch (_) { return false; } });
+        const [st, setSt] = useState(null);
+        const [err, setErr] = useState(null);
+        const [busy, setBusy] = useState(false);
+        useEffect(() => { try { sessionStorage.removeItem("samm-open-model"); } catch (_) { /* optional */ } const on = () => setOpen(true); window.addEventListener("samm-open-model", on); return () => window.removeEventListener("samm-open-model", on); }, []);
+        const load = async () => { try { setSt(await api({ action: "model_star" })); setErr(null); } catch (e) { setErr(e); } };
+        useEffect(() => { if (open) load(); }, [open]);
+        const choose = async (ds) => { setBusy(true); try { await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
+        const rowOf = (lv) => (st && st.dims ? st.dims.filter((d) => d.level === lv) : []);
+        const widest = Math.max(1, rowOf(1).length, rowOf(2).length, rowOf(3).length, ((st && st.detail) || []).length);
+        const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const W = Math.max(760, widest * 170 + 40), cy = 70 + 125 * deep, H = cy + 175, cx = W / 2;
+        const nodes = [], edges = [];
+        if (st && st.fact) {
+          // rows, like a tree seen from below: the fact table at the bottom-centre, the tables it points to above it, theirs above those;
+          // the more detailed tables that point into it sit under it. Each row is spread evenly and ordered by where its parent sits.
+          const pos = { [st.fact.dataset]: { x: cx, y: cy } };
+          [1, 2, 3].forEach((lv) => {
+            const row = rowOf(lv).slice().sort((p, q) => ((pos[p.via] || { x: cx }).x - (pos[q.via] || { x: cx }).x));
+            row.forEach((d, i) => { pos[d.dataset] = { x: (W * (i + 1)) / (row.length + 1), y: cy - 125 * lv }; });
+          });
+          (st.detail || []).forEach((d, i, arr) => { pos[d.dataset] = { x: (W * (i + 1)) / (arr.length + 1), y: cy + 115 }; });
+          st.dims.forEach((d) => edges.push({ from: d.via, to: d.dataset, label: d.fact_col + " = " + d.dim_col }));
+          (st.detail || []).forEach((d) => edges.push({ from: st.fact.dataset, to: d.dataset, label: d.fact_col + " = " + d.dim_col, dashed: true }));
+          nodes.push({ ...st.fact, ...pos[st.fact.dataset], kind: "fact" });
+          st.dims.forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "dim" }));
+          (st.detail || []).forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "detail" }));
+        }
+        const byId = {}; nodes.forEach((n) => { byId[n.dataset] = n; });
+        const trunc = (t) => (String(t).length > 22 ? String(t).slice(0, 21) + "…" : String(t));
+        return (
+          <div data-testid="model-box" className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-5 space-y-3">
+            <div className="flex items-center gap-3">
+              <div><h3 className="text-sm font-bold text-white">Data model: tables built around the fact table</h3><p className="text-[11px] text-[#808080] mt-1">The fact table holds the events; the tables around it describe them. Built from the links you approved.</p></div>
+              <button type="button" data-testid="model-toggle" aria-expanded={open} onClick={() => setOpen(!open)} className="ml-auto border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg">{open ? "Hide the picture" : "Show the picture"}</button>
+            </div>
+            {open && <ErrBox err={err} />}
+            {open && !st && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
+            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Approve links in the <b>Link the tables</b> and <b>Review the links</b> steps above, and the picture appears here.</div>}
+            {open && st && st.fact && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span data-testid="model-fact-line" className="text-[#D0D0D0]">Fact table: <b className="text-amber-300">{st.fact.title}</b> {st.suggested ? <span className="text-[#808080]">(SAMM's suggestion: it points to the most other tables)</span> : <span className="text-[#808080]">(your choice)</span>}</span>
+                  {st.can_change && (
+                    <label className="ml-auto flex items-center gap-2 text-[#A0A0A0]">Change it
+                      <select data-testid="model-fact-pick" disabled={busy} value={st.saved_fact || ""} onChange={(e) => choose(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white">
+                        <option value="">SAMM's suggestion</option>
+                        {st.tables.map((t) => <option key={t.dataset} value={t.dataset}>{t.title}</option>)}
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <svg data-testid="model-svg" viewBox={"0 0 " + W + " " + H} className="w-full rounded-lg bg-[#161616] border border-[#2D2D2D]" role="img" aria-label={"Tables built around " + st.fact.title}>
+                  {edges.map((e, i) => { const a = byId[e.from], b = byId[e.to]; if (!a || !b) return null; return (
+                    <g key={"e" + i} data-testid="model-edge"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#8a6a1f" strokeWidth="1.5" strokeDasharray={e.dashed ? "5 4" : undefined} />
+                      <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 4} textAnchor="middle" fontSize="10" fill="#B0B0B0" style={{ paintOrder: "stroke", stroke: "#161616", strokeWidth: 3 }}>{e.label}</text></g>); })}
+                  {nodes.map((n) => (
+                    <g key={n.dataset} data-testid={"model-node-" + n.kind} data-dataset={n.dataset} style={{ cursor: "pointer" }} onClick={() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: n.dataset, layer: "gold" } }))}>
+                      <rect x={n.x - (n.kind === "fact" ? 85 : 72)} y={n.y - (n.kind === "fact" ? 30 : 22)} width={n.kind === "fact" ? 170 : 144} height={n.kind === "fact" ? 60 : 44} rx="10" fill={n.kind === "fact" ? "#3a2c0c" : "#1f2430"} stroke={n.kind === "fact" ? "#f59e0b" : "#3D3D3D"} strokeWidth={n.kind === "fact" ? 2 : 1} strokeDasharray={n.kind === "detail" ? "5 4" : undefined} />
+                      <text x={n.x} y={n.y - 2} textAnchor="middle" fontSize={n.kind === "fact" ? 13 : 11} fontWeight="700" fill="#fff">{trunc(n.title)}</text>
+                      <text x={n.x} y={n.y + 13} textAnchor="middle" fontSize="9" fill="#A0A0A0">{n.kind === "fact" ? "fact table" : n.kind === "detail" ? "more detail" : (n.level > 1 && byId[n.via] ? "describes " + trunc(byId[n.via].title) : "describes the fact")}{n.columns ? " · " + n.columns + " columns" : ""}</text>
+                    </g>
+                  ))}
+                </svg>
+                <div className="text-[10px] text-[#808080]">Solid lines: tables the fact table points to. Dashed: more detailed tables that point into it. Click a table to open it in the data bar.</div>
+                {st.unlinked.length > 0 && <div data-testid="model-unlinked" className="text-[11px] text-amber-200">Not linked to the fact table yet: {st.unlinked.map((u) => u.title).join(", ")}.</div>}
+              </div>
+            )}
+          </div>
+        );
+      }
       function DatasetsWizard({ api, role, clientLabel, phase, reached, onGo, onAsk, onChanged, onReports, onConnections, sel, onSel }) {
         const [rows, setRows] = useState(null);
         const [meta, setMeta] = useState({});        // what each table is (main, lookup or shared list; files or database; links), when the server can say
@@ -5431,6 +5503,7 @@
               </div>
               <OnboardStepper phase={phase} reached={reached} onGo={onGo} steps={DS_STEPS} order={DS_ORDER} prefix="dstep-" testid="ds-stepper" lead="Working on" clientLabel={clientLabel} />
             </div>
+            {rows !== null && everyDs.length > 0 && <DataModelPicture api={api} role={role} clientLabel={clientLabel} />}
             <ErrBox err={err} />
             {rows === null && <div data-testid="ds-loading" className="text-xs text-[#A0A0A0]">Loading this client's tables...</div>}
             {rows !== null && everyDs.length === 0 && (
@@ -5459,6 +5532,11 @@
         const [viewsTick, setViewsTick] = useState(0);
         const DS_TABS = ["bronze", "silver", "links", "gold", "describe", "access", "tools"];
         const [tab, setTab] = useState(mode === "connections" ? "upload" : "gold");
+        useEffect(() => {        // v81: "Show the picture" in the chat opens the Links tab, where the data model picture lives
+          const go = () => { if (mode === "datasets") setTab("links"); };
+          try { if (sessionStorage.getItem("samm-open-model") === "1") go(); } catch (_) { /* optional */ }
+          window.addEventListener("samm-open-model", go); return () => window.removeEventListener("samm-open-model", go);
+        }, [mode]);
         useEffect(() => { setTab((t) => (mode === "connections" ? "upload" : (DS_TABS.includes(t) ? t : "gold"))); }, [mode]);
         const goTab = (id) => { if (DS_TABS.includes(id) && mode === "connections" && onMode) onMode("datasets"); setTab(id); };
         const [autoMsg, setAutoMsg] = useState("");
@@ -6885,7 +6963,7 @@
               d = demoQuery(userText);
             } else {
               // Note: no role and no tenant are sent. The server derives both from the token.
-              d = await callBackend(session.url, session.token, { action: "query", prompt: userText, previous: (() => { const u = messages.filter((x) => x.role === "user"); return u.length ? String(u[u.length - 1].text).slice(0, 500) : undefined; })(), persona, state: talk ? talk.state : undefined, view: activeView && activeView !== defaultView ? activeView : undefined });
+              d = await callBackend(session.url, session.token, { action: "query", prompt: userText, client_as_value: (opts && opts.asValue) ? true : undefined, previous: (() => { const u = messages.filter((x) => x.role === "user"); return u.length ? String(u[u.length - 1].text).slice(0, 500) : undefined; })(), persona, state: talk ? talk.state : undefined, view: activeView && activeView !== defaultView ? activeView : undefined });
             }
             const msgId = "r" + ++nextId.current;
             setTalk(d.state ? { state: d.state, context: d.context || "" } : null);
@@ -6902,6 +6980,9 @@
                 sqlArtifact: sqlArt,
                 meta: { role: d.role, tenant: d.tenant_id, cap: d.row_cap, truncated: d.truncated, finops: d.finops },
                 suggestions: Array.isArray(d.suggestions) ? d.suggestions.slice(0, 5) : [],
+                openTables: Array.isArray(d.open_tables) ? d.open_tables.slice(0, 12) : undefined,
+                switchTo: d.switch_client && d.switch_client.id ? d.switch_client : undefined,
+                openScreen: d.open_screen && d.open_screen.screen ? d.open_screen : undefined,
                 needsFix: !!(d.clarify || d.unmatched),
                 remember: rememberOf && !d.clarify && !d.unmatched ? rememberOf : undefined,
                 learned: d.learned || undefined,
@@ -7037,7 +7118,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v80</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v81</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
@@ -7233,6 +7314,24 @@
                           ))}
                         </div>
                       )}
+                      {msg.openTables && msg.openTables.length > 0 && !(msg.switchTo && msg.switchTo.id !== (acting || identity.tenant_id)) && (
+                        <div data-testid="chat-open-tables" className="mt-3 space-y-1">
+                          {msg.openTables.map((x) => (
+                            <div key={x.dataset} className="flex flex-wrap items-center gap-2 text-xs"><span className="text-[#D0D0D0] min-w-[8rem]">{x.title}</span>
+                              {x.layers.map((ly) => <button key={ly} data-testid={"chat-show-" + ly} onClick={() => { window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: x.dataset, layer: ly } })); }} className="border border-[#3D3D3D] hover:border-[#8ef4b2] text-[#D0D0D0] px-2 py-0.5 rounded-full">Show {ly}</button>)}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {msg.switchTo && msg.switchTo.id !== (acting || identity.tenant_id) && msg === messages[messages.length - 1] && (
+                        <div data-testid="chat-switch" className="flex flex-wrap gap-2 mt-3">
+                          <button data-testid="chat-switch-go" disabled={isLoading} onClick={() => { switchClient(msg.switchTo.id); if (msg.switchTo.question) setTimeout(() => sendText(msg.switchTo.question), 400); }} className="text-xs border border-[#8ef4b2] text-[#8ef4b2] px-3 py-1.5 rounded-full disabled:opacity-50">{msg.switchTo.ask ? "Switch to " + msg.switchTo.name + " and ask there" : "Switch to " + msg.switchTo.name + (msg.switchTo.why ? " " + msg.switchTo.why : "")}</button>
+                          {msg.switchTo.ask && <button data-testid="chat-switch-word" disabled={isLoading} onClick={() => sendText(msg.switchTo.original || msg.question, { asValue: true })} className="text-xs border border-[#3D3D3D] hover:border-[#8ef4b2] text-[#D0D0D0] px-3 py-1.5 rounded-full disabled:opacity-50">No, it is a word in this table</button>}
+                        </div>
+                      )}
+                      {msg.openScreen && msg === messages[messages.length - 1] && (
+                        <button data-testid="chat-open-model" onClick={() => { try { sessionStorage.setItem("samm-open-model", "1"); } catch (_) { /* optional */ } if (activeTab !== "datasets") setActiveTab("datasets"); window.dispatchEvent(new CustomEvent("samm-open-model")); }} className="mt-3 text-xs border border-[#8ef4b2] text-[#8ef4b2] px-3 py-1.5 rounded-lg">{msg.openScreen.label || "Show the picture"}</button>
+                      )}
                       {msg.buildDone && <button data-testid="open-dashboard" onClick={() => setActiveTab("dashboard")} className="mt-3 text-xs border border-[#8ef4b2] text-[#8ef4b2] px-3 py-1.5 rounded-lg">Open the dashboard</button>}
                       {msg.chips && msg.chips.length > 0 && msg === messages[messages.length - 1] && (
                         <div className="flex flex-wrap gap-2 mt-3" data-testid="chat-chips">
@@ -7275,7 +7374,7 @@
                     )}
                   </div>
                   <div className="flex gap-2">
-                    <textarea aria-label="Ask a question" data-testid="drawer-input" rows={Math.max(1, Math.min(8, String(input).split("\n").length + (String(input).length > 160 ? Math.floor(String(input).length / 160) : 0)))} maxLength={20000} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); if (e.currentTarget.form && e.currentTarget.form.requestSubmit) e.currentTarget.form.requestSubmit(); } }} disabled={isLoading} placeholder="Describe what you want, or paste code. Shift+Enter starts a new line." className="flex-1 resize-none bg-[#1b2547] border border-[#2c385d] rounded-lg py-2 px-3 text-sm text-white focus:outline-none focus:border-[#8ef4b2] disabled:opacity-50" />
+                    <textarea aria-label="Ask a question" data-testid="drawer-input" rows={Math.max(1, Math.min(8, String(input).split("\n").length + (String(input).length > 160 ? Math.floor(String(input).length / 160) : 0)))} maxLength={20000} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); if (e.currentTarget.form && e.currentTarget.form.requestSubmit) e.currentTarget.form.requestSubmit(); } }} disabled={isLoading} placeholder="Ask or describe what you want" title="Enter sends. Shift+Enter starts a new line." style={{ overflowY: String(input).split("\n").length >= 8 ? "auto" : "hidden" }} className="flex-1 resize-none bg-[#1b2547] border border-[#2c385d] rounded-lg py-2 px-3 text-sm text-white focus:outline-none focus:border-[#8ef4b2] disabled:opacity-50" />
                     <button type="submit" data-testid="drawer-send" disabled={isLoading || !input.trim()} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm px-3 rounded-lg">Send</button>
                   </div>
                 </form>
