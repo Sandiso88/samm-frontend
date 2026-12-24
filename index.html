@@ -6311,6 +6311,11 @@
         const saveT = useRef(null); useEffect(() => () => clearTimeout(saveT.current), []);
         const stage = (ids) => { setStaged(ids); clearTimeout(saveT.current); saveT.current = setTimeout(() => { Promise.resolve(api({ action: "model_stage_set", datasets: ids })).catch(() => { /* kept on screen even if it could not be saved */ }); }, 300); };
         useEffect(() => { let on = true; Promise.resolve(api({ action: "model_stage_get" })).then((r) => { if (on && r && Array.isArray(r.datasets)) setStaged((cur) => (cur.length ? cur : r.datasets)); }).catch(() => { /* an older server remembers nothing */ }); return () => { on = false; }; }, []);
+        // v90: tables brought in from a database are staged by the Connections screen; pick the new list up
+        useEffect(() => {
+          const again = () => { Promise.resolve(api({ action: "model_stage_get" })).then((r) => { if (r && Array.isArray(r.datasets)) setStaged(r.datasets); }).catch(() => { /* keep what is on screen */ }); };
+          window.addEventListener("samm-stage-changed", again); return () => window.removeEventListener("samm-stage-changed", again);
+        }, []);
         useEffect(() => { if (!chooseNote) return undefined; const t = setTimeout(() => setChooseNote(""), 7000); return () => clearTimeout(t); }, [chooseNote]);
         const chosen = everyDs.map((d) => d.ds).filter((x) => staged.includes(x) || modelIds.includes(x));
         const ds = everyDs.filter((d) => chosen.includes(d.ds));
@@ -6587,6 +6592,7 @@
             const id = "f" + ++seq.current; ids.push(id);
             fresh.push({ id, client, fromDb: true, batch: tr ? batch : undefined, name: t.table + " (from " + name + ")", size: 0, stage: "silver", msg: "", datasets: {}, order: [], error: null, done: false, job });
           });
+          if (wsLinkRef.current && wsLinkRef.current.batch === batch) wsLinkRef.current.ids = fresh.map((x) => x.id);      // v90: so the tables that came in can be staged when they are ready
           if (fresh.length) {
             dbAddedRef.current = fresh.map((x) => x.id);
             const names = new Set(fresh.map((x) => x.name + "|" + x.client));
@@ -6680,7 +6686,21 @@
           if (!pend || !wizReady || pend.client !== wizClient) return;
           wsLinkRef.current = null;
           setWsLink((x) => ({ busy: true, text: "Looking for links between the tables...", err: null, tick: x.tick }));
+          // v90: the tables that have just come in are put in the staging area (and so ticked in "Choose the tables to link"), added to whatever was staged already
+          const camIn = []; const mine = pend.ids || [];
+          wizItems.filter((i) => mine.includes(i.id)).forEach((i) => {
+            Object.keys((i.job && i.job.datasets) || {}).forEach((d) => { if (!camIn.includes(d)) camIn.push(d); });
+            (i.order || []).forEach((d) => { if (!camIn.includes(d)) camIn.push(d); });
+          });
           (async () => {
+            if (camIn.length) {
+              try {
+                const a = apiFor(pend.client); const cur = await a({ action: "model_stage_get" });
+                const have = (cur && Array.isArray(cur.datasets)) ? cur.datasets : [];
+                await a({ action: "model_stage_set", datasets: Array.from(new Set([...have, ...camIn])).slice(0, 60) });
+                window.dispatchEvent(new CustomEvent("samm-stage-changed"));
+              } catch (_) { /* staging is a convenience: the tables are in either way */ }
+            }
             try {
               const r = await autoLinkRun(apiFor(pend.client), (m) => setWsLink((x) => (x.busy ? { ...x, text: m || x.text } : x)));
               setWsLink((x) => ({ busy: false, text: r.text || "SAMM found no new links to make.", err: null, tick: x.tick + 1 }));
@@ -8006,7 +8026,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v89</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v90</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
