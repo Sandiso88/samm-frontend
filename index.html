@@ -5785,10 +5785,13 @@
         const [err, setErr] = useState(null);
         const [busy, setBusy] = useState(false);
         useEffect(() => { try { sessionStorage.removeItem("samm-open-model"); } catch (_) { /* optional */ } const on = () => { try { sessionStorage.removeItem("samm-model-hidden"); } catch (_) { /* optional */ } setOpen(true); }; window.addEventListener("samm-open-model", on); return () => window.removeEventListener("samm-open-model", on); }, []);
-        const load = async () => { try { setSt(await api({ action: "model_star" })); setErr(null); } catch (e) { setErr(e); } };
-        useEffect(() => { if (open) load(); }, [open]);
+        // v91: for an engineer the picture is exactly the staged tables (the same ones that are ticked in step 1). Roles that cannot stage see the whole model, as before.
+        const scoped = ["engineer", "admin", "system_admin"].includes(role || "");
+        const stagedRef = useRef(stagedIds); stagedRef.current = stagedIds; const stagedKey = stagedIds.join("|"); const loadSeq = useRef(0);
+        const load = async () => { const n = ++loadSeq.current; try { const r = await api({ action: "model_star", ...(scoped ? { only: stagedRef.current } : {}) }); if (n === loadSeq.current) { setSt(r); setErr(null); } } catch (e) { if (n === loadSeq.current) setErr(e); } };
+        useEffect(() => { if (open) load(); }, [open, scoped ? stagedKey : ""]);
         useEffect(() => { const on = () => { if (open) load(); }; window.addEventListener("samm-model-changed", on); return () => window.removeEventListener("samm-model-changed", on); }, [open]);
-        const choose = async (ds) => { setBusy(true); try { await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
+        const choose = async (ds) => { setBusy(true); try { if (ds && scoped && !stagedIds.includes(ds)) stage([...stagedIds, ds]); await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
         const stage = (ids) => { if (onStage) onStage(ids); };          // v89: the list lives in the Staging tab, so the tick list shares it
         const loadLinks = async () => { try { const r = await api({ action: "links_list" }); setLinks((r.links || []).filter((l) => l && (l.status === "approved" || l.status === "pending") && l.a && l.b)); } catch (_) { /* the lines stay as they were */ } };
         useEffect(() => { if (open) loadLinks(); }, [open, st]);
@@ -5797,10 +5800,13 @@
         // v88: the staged tables are remembered for the client. A staged table that is part of the picture is drawn there; the rest are boxes of their own.
         const modelSet = new Set(st && st.fact ? [st.fact.dataset, ...(st.dims || []).map((d) => d.dataset), ...(st.detail || []).map((d) => d.dataset)] : []);
         const modelKey = Array.from(modelSet).sort().join("|");
-        useEffect(() => { if (onModelSet) onModelSet(modelKey ? modelKey.split("|") : []); }, [modelKey]);
+        useEffect(() => { if (onModelSet) onModelSet(!scoped && modelKey ? modelKey.split("|") : []); }, [modelKey, scoped]);
         const loose = stagedIds.filter((d) => !modelSet.has(d)).map((d) => ({ dataset: d, title: ((tray || []).find((x) => x.dataset === d) || {}).title || friendlyDs(d) }));
         const hasFact = !!(st && st.fact); const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const nLoose = loose.length;
-        const W = Math.max(760, widest * 170 + 40, nLoose * 170 + 40), cy = hasFact ? 70 + 125 * deep : 0, baseH = hasFact ? cy + 175 : 0, H = hasFact ? baseH + (nLoose ? 100 : 0) : (nLoose >= 3 ? 360 : nLoose ? 200 : 170), cx = W / 2;
+        // v91: with a fact table, the boxes that are not linked yet stand in a column on each side of it, at the top, so they are in view without scrolling
+        const sideCols = hasFact && nLoose > 0; const colRows = Math.ceil(nLoose / 2);
+        const W = Math.max(760, widest * 170 + 40 + (sideCols ? 400 : 0), hasFact ? 0 : nLoose * 170 + 40), cy = hasFact ? 70 + 125 * deep : 0, baseH = hasFact ? cy + 175 : 0, H = hasFact ? Math.max(baseH, sideCols ? 60 + 70 * colRows + 30 : 0) : (nLoose >= 3 ? 360 : nLoose ? 200 : 170), cx = W / 2;
+        const mid0 = sideCols ? 200 : 0, midW = sideCols ? W - 400 : W;
         // v85: the boxes are real page elements (not SVG shapes) so they can be dragged onto the data panel. They sit over the lines in a box that scales with the page.
         const wrapRef = useRef(null); const [sc, setSc] = useState(1);
         useEffect(() => {
@@ -5809,6 +5815,7 @@
           fit(); let ro = null; if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(fit); ro.observe(el); }
           window.addEventListener("resize", fit); return () => { if (ro) ro.disconnect(); window.removeEventListener("resize", fit); };
         }, [W, open, !!st, full]);
+        useEffect(() => { const el = wrapRef.current; if (el && el.scrollTop) el.scrollTop = 0; }, [nLoose]);          // v91: a new box is always in view
         const [dockMain, setDockMain] = useState(window.__sammDockMain || ""); const [dockBeside, setDockBeside] = useState(window.__sammDockBeside || "");
         const [dockLinks, setDockLinks] = useState([]);
         useEffect(() => { const on = () => { setDockMain(window.__sammDockMain || ""); setDockBeside(window.__sammDockBeside || ""); }; on(); window.addEventListener("samm-dock-state", on); return () => window.removeEventListener("samm-dock-state", on); }, []);
@@ -5942,9 +5949,9 @@
           const pos = { [st.fact.dataset]: { x: cx, y: cy } };
           [1, 2, 3, 4, 5].forEach((lv) => {
             const row = rowOf(lv).slice().sort((p, q) => ((pos[p.via] || { x: cx }).x - (pos[q.via] || { x: cx }).x));
-            row.forEach((d, i) => { pos[d.dataset] = { x: (W * (i + 1)) / (row.length + 1), y: cy - 125 * lv }; });
+            row.forEach((d, i) => { pos[d.dataset] = { x: mid0 + (midW * (i + 1)) / (row.length + 1), y: cy - 125 * lv }; });
           });
-          (st.detail || []).forEach((d, i, arr) => { pos[d.dataset] = { x: (W * (i + 1)) / (arr.length + 1), y: cy + 115 }; });
+          (st.detail || []).forEach((d, i, arr) => { pos[d.dataset] = { x: mid0 + (midW * (i + 1)) / (arr.length + 1), y: cy + 115 }; });
           st.dims.forEach((d) => edges.push({ from: d.via, to: d.dataset, label: d.fact_col + " = " + d.dim_col, status: "approved" }));
           (st.detail || []).forEach((d) => edges.push({ from: st.fact.dataset, to: d.dataset, label: d.fact_col + " = " + d.dim_col, status: "approved" }));
           nodes.push({ ...st.fact, ...pos[st.fact.dataset], kind: "fact" });
@@ -5952,8 +5959,9 @@
           (st.detail || []).forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "detail" }));
         }
         loose.forEach((l, i) => {          // under the picture when there is one; otherwise round an oval, so a line between two boxes never runs through a third
-          const n = loose.length; let x = (W * (i + 1)) / (n + 1), y = hasFact ? baseH + 40 : 85;
-          if (!hasFact) {
+          const n = loose.length; let x = (W * (i + 1)) / (n + 1), y = 85;
+          if (hasFact) { x = i % 2 ? W - 100 : 100; y = 60 + 70 * Math.floor(i / 2); }
+          else {
             if (n === 2) { x = W * (i ? 0.7 : 0.3); y = H / 2; }
             else if (n >= 3) { const ang = -Math.PI / 2 + (2 * Math.PI * i) / n; x = W / 2 + (W / 2 - 110) * Math.cos(ang); y = H / 2 + (H / 2 - 50) * Math.sin(ang); }
             else y = H / 2;
@@ -5982,7 +5990,7 @@
             </div>
             {open && <ErrBox err={err} />}
             {open && !st && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
-            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Drag the tables you want into the picture and press <b>Auto link</b>, or approve links in the <b>Link</b> and <b>Review links</b> steps below, or build a fact table in <b>Build a new fact table</b> at the bottom of this tab. The picture fills in as links are approved.</div>}
+            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{scoped && stagedIds.length === 0 ? "Nothing is staged yet." : scoped ? "No fact table among the staged tables yet." : (st.reason || "No fact table yet.")} Drag the tables you want into the picture (or tick them in step 1 below) and press <b>Auto link</b>, or approve links in the <b>Link</b> and <b>Review links</b> steps below, or build a fact table in <b>Build a new fact table</b> at the bottom of this tab. The picture fills in as links are approved.</div>}
             {open && st && (
               <div className="space-y-2">
                 {st.fact && (<>
@@ -6686,7 +6694,7 @@
           if (!pend || !wizReady || pend.client !== wizClient) return;
           wsLinkRef.current = null;
           setWsLink((x) => ({ busy: true, text: "Looking for links between the tables...", err: null, tick: x.tick }));
-          // v90: the tables that have just come in are put in the staging area (and so ticked in "Choose the tables to link"), added to whatever was staged already
+          // v90/v91: the tables that have just come in become the staging area (and so are ticked in "Choose the tables to link"); what was staged before is taken out of the picture, not deleted
           const camIn = []; const mine = pend.ids || [];
           wizItems.filter((i) => mine.includes(i.id)).forEach((i) => {
             Object.keys((i.job && i.job.datasets) || {}).forEach((d) => { if (!camIn.includes(d)) camIn.push(d); });
@@ -6695,9 +6703,7 @@
           (async () => {
             if (camIn.length) {
               try {
-                const a = apiFor(pend.client); const cur = await a({ action: "model_stage_get" });
-                const have = (cur && Array.isArray(cur.datasets)) ? cur.datasets : [];
-                await a({ action: "model_stage_set", datasets: Array.from(new Set([...have, ...camIn])).slice(0, 60) });
+                await apiFor(pend.client)({ action: "model_stage_set", datasets: camIn.slice(0, 60) });          // v91: a fresh start: exactly the tables just brought in (the earlier ones stay in the list to drag back)
                 window.dispatchEvent(new CustomEvent("samm-stage-changed"));
               } catch (_) { /* staging is a convenience: the tables are in either way */ }
             }
@@ -8026,7 +8032,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v90</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v91</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
