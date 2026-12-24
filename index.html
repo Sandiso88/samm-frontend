@@ -5776,7 +5776,7 @@
       function DataModelPicture({ api, role, clientLabel }) {
         // v86: tables from source can be dragged into the picture. A tray lists every ingested table; a table dropped on empty space is added as a loose box;
         // dropped on a box it proposes a link (reviewed in a card in the middle of the page); dropped on the fact-table strip it can become the fact table.
-        const [loose, setLoose] = useState([]); const [tray, setTray] = useState(null); const [dragNow, setDragNow] = useState(false); const [over, setOver] = useState("");
+        const [stagedIds, setStagedIds] = useState([]); const [links, setLinks] = useState([]); const [auto, setAuto] = useState(null); const [tray, setTray] = useState(null); const [dragNow, setDragNow] = useState(false); const [over, setOver] = useState("");
         const [card, setCard] = useState(null); const [factAsk, setFactAsk] = useState(null); const [full, setFull] = useState(false); const [dockH, setDockH] = useState(0);
         const [trayQ, setTrayQ] = useState(""); const [note, setNote] = useState(""); const [cw, setCw] = useState(0);
         const [open, setOpen] = useState(() => { try { return sessionStorage.getItem("samm-model-hidden") !== "1"; } catch (_) { return true; } });
@@ -5788,10 +5788,18 @@
         useEffect(() => { if (open) load(); }, [open]);
         useEffect(() => { const on = () => { if (open) load(); }; window.addEventListener("samm-model-changed", on); return () => window.removeEventListener("samm-model-changed", on); }, [open]);
         const choose = async (ds) => { setBusy(true); try { await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
+        const stageSave = useRef(null); useEffect(() => () => clearTimeout(stageSave.current), []);
+        const stage = (ids) => { setStagedIds(ids); clearTimeout(stageSave.current); stageSave.current = setTimeout(() => { Promise.resolve(api({ action: "model_stage_set", datasets: ids })).catch(() => { /* kept on screen even if it could not be saved */ }); }, 300); };
+        useEffect(() => { if (!open) return undefined; let on = true; Promise.resolve(api({ action: "model_stage_get" })).then((r) => { if (on && r && Array.isArray(r.datasets)) setStagedIds((cur) => (cur.length ? cur : r.datasets)); }).catch(() => { /* an older server remembers nothing */ }); return () => { on = false; }; }, [open]);
+        const loadLinks = async () => { try { const r = await api({ action: "links_list" }); setLinks((r.links || []).filter((l) => l && (l.status === "approved" || l.status === "pending") && l.a && l.b)); } catch (_) { /* the lines stay as they were */ } };
+        useEffect(() => { if (open) loadLinks(); }, [open, st]);
         const rowOf = (lv) => (st && st.dims ? st.dims.filter((d) => d.level === lv) : []);
         const widest = Math.max(1, rowOf(1).length, rowOf(2).length, rowOf(3).length, rowOf(4).length, rowOf(5).length, ((st && st.detail) || []).length);
+        // v88: the staged tables are remembered for the client. A staged table that is part of the picture is drawn there; the rest are boxes of their own.
+        const modelSet = new Set(st && st.fact ? [st.fact.dataset, ...(st.dims || []).map((d) => d.dataset), ...(st.detail || []).map((d) => d.dataset)] : []);
+        const loose = stagedIds.filter((d) => !modelSet.has(d)).map((d) => ({ dataset: d, title: ((tray || []).find((x) => x.dataset === d) || {}).title || friendlyDs(d) }));
         const hasFact = !!(st && st.fact); const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const nLoose = loose.length;
-        const W = Math.max(760, widest * 170 + 40, nLoose * 170 + 40), cy = hasFact ? 70 + 125 * deep : 0, baseH = hasFact ? cy + 175 : 0, H = hasFact ? baseH + (nLoose ? 100 : 0) : 170, cx = W / 2;
+        const W = Math.max(760, widest * 170 + 40, nLoose * 170 + 40), cy = hasFact ? 70 + 125 * deep : 0, baseH = hasFact ? cy + 175 : 0, H = hasFact ? baseH + (nLoose ? 100 : 0) : (nLoose >= 3 ? 360 : nLoose ? 200 : 170), cx = W / 2;
         // v85: the boxes are real page elements (not SVG shapes) so they can be dragged onto the data panel. They sit over the lines in a box that scales with the page.
         const wrapRef = useRef(null); const [sc, setSc] = useState(1);
         useEffect(() => {
@@ -5810,11 +5818,6 @@
         useEffect(() => { const on = () => { if (open) loadTray(); }; window.addEventListener("samm-datasets-changed", on); window.addEventListener("samm-model-changed", on); return () => { window.removeEventListener("samm-datasets-changed", on); window.removeEventListener("samm-model-changed", on); }; }, [open]);
         useEffect(() => { const on = (e) => { setDragNow(!!e.detail); if (!e.detail) setOver(""); }; window.addEventListener("samm-table-drag", on); return () => window.removeEventListener("samm-table-drag", on); }, []);
         useEffect(() => { if (!note) return undefined; const t = setTimeout(() => setNote(""), 6000); return () => clearTimeout(t); }, [note]);
-        useEffect(() => {          // a loose box leaves the list once the table is part of the picture
-          if (!st) return;
-          const have = new Set([st.fact && st.fact.dataset, ...(st.dims || []).map((d) => d.dataset), ...(st.detail || []).map((d) => d.dataset)].filter(Boolean));
-          setLoose((ls) => { const n = ls.filter((l) => !have.has(l.dataset)); return n.length === ls.length ? ls : n; });
-        }, [st]);
         useEffect(() => {          // full screen leaves the data panel's strip free, so a box can still be dragged onto it
           if (!full) return undefined;
           const upd = () => { const e2 = document.querySelector("[data-testid=data-dock]"); setDockH(e2 ? Math.round(e2.getBoundingClientRect().height) : 0); };
@@ -5844,6 +5847,7 @@
           for (const m of miss) { say("Creating the Gold view for " + m.title + "..."); await api({ action: "build_view", dataset: m.dataset, mapping: {} }); }
           if (miss.length) window.dispatchEvent(new CustomEvent("samm-datasets-changed"));
         };
+        const bestFirstL = (p, q) => ((q.stats && q.stats.usable ? 1 : 0) - (p.stats && p.stats.usable ? 1 : 0)) || (((q.stats || {}).match || 0) - ((p.stats || {}).match || 0));
         const pairOf = (l, x, y) => l.a && l.b && ((l.a.dataset === x && l.b.dataset === y) || (l.a.dataset === y && l.b.dataset === x));
         const proposeLink = async (a, b) => {
           const say = (m) => setCard((c) => (c && c.phase === "working" ? { ...c, msg: m } : c));
@@ -5860,11 +5864,41 @@
             setCard(out.length ? { a, b, phase: "ready", options: out, pick: 0 } : { a, b, phase: "none" });
           } catch (e) { setCard({ a, b, phase: "error", err: e }); }
         };
+        const reviewPair = (x, y) => {          // an amber line was clicked: the same card as for a dropped table, with every suggestion SAMM has for the pair
+          const opts = links.filter((l) => l.status === "pending" && pairOf(l, x, y)).slice().sort(bestFirstL);
+          if (!opts.length) return;
+          setCard({ a: { dataset: x, title: titleOf(x) }, b: { dataset: y, title: titleOf(y) }, phase: "ready", options: opts, pick: 0 });
+        };
+        const scope = Array.from(new Set([...modelSet, ...stagedIds]));
+        const runAuto = async () => {
+          if (auto) return;
+          if (scope.length < 2) { setNote("Drag at least two tables into the staging area first."); return; }
+          if (scope.length > 12) { setNote("Auto link works on up to 12 tables at a time. Take some out of the staging area first."); return; }
+          const say = (m) => setAuto({ msg: m }); say("Preparing the tables..."); setErr(null);
+          try {
+            await ensureGold(scope.map((d) => ({ dataset: d, title: titleOf(d) })), say);
+            const skip = []; let n = 0;
+            for (let i = 0; i < 25; i++) {
+              say("Looking for relationships" + (n ? " (" + n + " pair" + (n === 1 ? "" : "s") + " checked)" : "") + "...");
+              const r = await api({ action: "links_auto", datasets: scope, skip });
+              n += (r.checked || []).length; (r.failed || []).forEach((f) => { if (f.id) skip.push(f.id); });
+              await loadLinks();
+              if (r.done || (!(r.checked || []).length && !(r.failed || []).length)) break;
+            }
+            say("Analysing the tables...");
+            const a = await api({ action: "links_analysis", datasets: scope });
+            await load(); await loadLinks();
+            window.dispatchEvent(new CustomEvent("samm-model-changed"));
+            setNote("Auto link finished: " + a.approved + " approved (green), " + a.pending + " waiting for you (amber dashed). The analysis is in the SAMM chat.");
+            window.dispatchEvent(new CustomEvent("samm-chat-post", { detail: { text: a.text } }));
+          } catch (e) { setErr(e); } finally { setAuto(null); }
+        };
         const decideLink = async (decision) => {
           const c = card; if (!c || !c.options || !c.options[c.pick]) return;
           setCard({ ...c, busy: true });
           try {
             await api({ action: "links_decide", id: c.options[c.pick].id, decision });
+            loadLinks();
             if (decision === "approve") {
               const s2 = await api({ action: "model_star" }); setSt(s2);
               const ids = [s2.fact, ...(s2.dims || []), ...(s2.detail || [])].filter(Boolean).map((x) => x.dataset);
@@ -5888,7 +5922,7 @@
           e.preventDefault(); setOver(""); const d = tableOf(e); window.__sammDragTable = null; if (!d || !canDrop) return;
           const t = titleOf(d.dataset, d.title);
           if (inPicture(d.dataset) || loose.some((l) => l.dataset === d.dataset)) { setNote(t + " is already in the picture."); return; }
-          setLoose([...loose, { dataset: d.dataset, title: t }]); setNote(t + " added. Drop it onto a table to link them.");
+          stage([...stagedIds, d.dataset]); setNote(t + " added. Press Auto link, or drop it onto a table to link them.");
         };
         const dropOnFact = (e) => {
           e.preventDefault(); e.stopPropagation(); setOver(""); const d = tableOf(e); window.__sammDragTable = null; if (!d || !canDrop) return;
@@ -5910,25 +5944,44 @@
             row.forEach((d, i) => { pos[d.dataset] = { x: (W * (i + 1)) / (row.length + 1), y: cy - 125 * lv }; });
           });
           (st.detail || []).forEach((d, i, arr) => { pos[d.dataset] = { x: (W * (i + 1)) / (arr.length + 1), y: cy + 115 }; });
-          st.dims.forEach((d) => edges.push({ from: d.via, to: d.dataset, label: d.fact_col + " = " + d.dim_col }));
-          (st.detail || []).forEach((d) => edges.push({ from: st.fact.dataset, to: d.dataset, label: d.fact_col + " = " + d.dim_col, dashed: true }));
+          st.dims.forEach((d) => edges.push({ from: d.via, to: d.dataset, label: d.fact_col + " = " + d.dim_col, status: "approved" }));
+          (st.detail || []).forEach((d) => edges.push({ from: st.fact.dataset, to: d.dataset, label: d.fact_col + " = " + d.dim_col, status: "approved" }));
           nodes.push({ ...st.fact, ...pos[st.fact.dataset], kind: "fact" });
           st.dims.forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "dim" }));
           (st.detail || []).forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "detail" }));
         }
-        loose.forEach((l, i) => nodes.push({ dataset: l.dataset, title: l.title, columns: null, x: (W * (i + 1)) / (loose.length + 1), y: hasFact ? baseH + 40 : 85, kind: "loose" }));
+        loose.forEach((l, i) => {          // under the picture when there is one; otherwise round an oval, so a line between two boxes never runs through a third
+          const n = loose.length; let x = (W * (i + 1)) / (n + 1), y = hasFact ? baseH + 40 : 85;
+          if (!hasFact) {
+            if (n === 2) { x = W * (i ? 0.7 : 0.3); y = H / 2; }
+            else if (n >= 3) { const ang = -Math.PI / 2 + (2 * Math.PI * i) / n; x = W / 2 + (W / 2 - 110) * Math.cos(ang); y = H / 2 + (H / 2 - 50) * Math.sin(ang); }
+            else y = H / 2;
+          }
+          nodes.push({ dataset: l.dataset, title: l.title, columns: null, x, y, kind: "loose" });
+        });
         const byId = {}; nodes.forEach((n) => { byId[n.dataset] = n; });
+        // v88: every other link between two boxes on the picture is drawn too: approved ones solid green, suggested ones (waiting for you) amber and dashed
+        const drawn = new Set(edges.map((e) => [e.from, e.to].sort().join("|")));
+        const bestFirst = (p, q) => ((q.stats && q.stats.usable ? 1 : 0) - (p.stats && p.stats.usable ? 1 : 0)) || (((q.stats || {}).match || 0) - ((p.stats || {}).match || 0));
+        ["approved", "pending"].forEach((status) => {
+          links.filter((l) => l.status === status).slice().sort(bestFirst).forEach((l) => {
+            const k = [l.a.dataset, l.b.dataset].sort().join("|");
+            if (!byId[l.a.dataset] || !byId[l.b.dataset] || drawn.has(k)) return;
+            drawn.add(k); edges.push({ from: l.a.dataset, to: l.b.dataset, label: l.a.column + " = " + l.b.column + (status === "pending" ? " · " + Math.round(((l.stats || {}).match || 0) * 100) + "%" : ""), status });
+          });
+        });
         const trunc = (t) => (String(t).length > 22 ? String(t).slice(0, 21) + "…" : String(t));
         return (
           <div data-testid="model-box" data-full={full ? "yes" : "no"} className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-5 space-y-3" style={full ? { position: "fixed", left: 0, right: 0, top: 0, bottom: dockH, zIndex: 40, overflow: "auto", borderRadius: 0 } : undefined}>
             <div className="flex items-center gap-3">
-              <div><h3 className="text-sm font-bold text-white">Data model: tables built around the fact table</h3><p className="text-[11px] text-[#808080] mt-1">The fact table holds the events; the tables around it describe them. Built from the links you approved. Drag tables in from the list to add them or to link them.</p></div>
-              {open && <button type="button" data-testid="model-full" onClick={() => setFull(!full)} className="ml-auto border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg">{full ? "Close full screen" : "Full screen"}</button>}
+              <div><h3 className="text-sm font-bold text-white">Staging area: tables built around the fact table</h3><p className="text-[11px] text-[#808080] mt-1">Drag the tables you want to work on in from the list, then press <b>Auto link</b>: SAMM looks for relationships among them, approves the strong ones and explains what it found in the SAMM chat. The fact table holds the events; the tables around it describe them. What you stage is remembered for this client.</p></div>
+              {open && canDrop && <button type="button" data-testid="model-autolink" disabled={!!auto || scope.length < 2} onClick={runAuto} title="SAMM looks for relationships among the tables in the staging area, checks them against the real values and explains what it found in the chat" className="ml-auto border border-amber-500 text-amber-300 hover:bg-amber-500/10 disabled:opacity-40 text-xs font-semibold px-3 py-1.5 rounded-lg">{auto ? "Working..." : "Auto link"}</button>}
+              {open && <button type="button" data-testid="model-full" onClick={() => setFull(!full)} className={(canDrop ? "" : "ml-auto ") + "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg"}>{full ? "Close full screen" : "Full screen"}</button>}
               <button type="button" data-testid="model-toggle" aria-expanded={open} onClick={toggleOpen} className={(open ? "" : "ml-auto ") + "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg"}>{open ? "Hide the picture" : "Show the picture"}</button>
             </div>
             {open && <ErrBox err={err} />}
             {open && !st && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
-            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Approve links in the <b>Link the tables</b> and <b>Review the links</b> steps above, or build a fact table in the <b>Staging</b> tab, and the picture appears here. Or drag a table from the list into the picture, then onto the fact-table strip, to start.</div>}
+            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Drag the tables you want into the picture and press <b>Auto link</b>, or approve links in the <b>Link</b> and <b>Review links</b> steps below, or build a fact table in <b>Build a new fact table</b> at the bottom of this tab. The picture fills in as links are approved.</div>}
             {open && st && (
               <div className="space-y-2">
                 {st.fact && (<>
@@ -5951,6 +6004,7 @@
                   </div>
                 )}
                 </>)}
+                {auto && <div data-testid="model-auto-progress" className="text-[11px] text-amber-300">⏳ {auto.msg}</div>}
                 {note && <div data-testid="model-note" className="text-[11px] text-[#8ef4b2]">{note}</div>}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}>
                   <div data-testid="model-tray" style={{ flex: "0 0 230px", maxWidth: "100%" }} className="rounded-lg bg-[#161616] border border-[#2D2D2D] p-2 space-y-1.5">
@@ -5982,9 +6036,11 @@
                       {dragNow && canDrop && over === "canvas" && <div data-testid="model-drop-hint" style={{ position: "absolute", left: 8, top: 6, zIndex: 5, fontSize: 11, color: "#7dd3fc", pointerEvents: "none" }}>Drop to add it to the picture</div>}
                       <div style={{ position: "absolute", left: Math.max(0, (cw - W * sc) / 2), top: 0, width: W, height: H, transform: "scale(" + sc + ")", transformOrigin: "0 0" }}>
                         <svg data-testid="model-svg" width={W} height={H} viewBox={"0 0 " + W + " " + H} style={{ position: "absolute", left: 0, top: 0 }} role="img" aria-label={st.fact ? "Tables built around " + st.fact.title : "Data model"}>
-                          {edges.map((e, i) => { const a = byId[e.from], b = byId[e.to]; if (!a || !b) return null; return (
-                            <g key={"e" + i} data-testid="model-edge"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#8a6a1f" strokeWidth="1.5" strokeDasharray={e.dashed ? "5 4" : undefined} />
-                              <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 4} textAnchor="middle" fontSize="10" fill="#B0B0B0" style={{ paintOrder: "stroke", stroke: "#161616", strokeWidth: 3 }}>{e.label}</text></g>); })}
+                          {edges.map((e, i) => { const a = byId[e.from], b = byId[e.to]; if (!a || !b) return null; const pend = e.status === "pending"; const col = pend ? "#f59e0b" : "#34d399"; return (
+                            <g key={"e" + i} data-testid="model-edge" data-status={e.status || "approved"} data-from={e.from} data-to={e.to}>
+                              <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={col} strokeWidth="2" strokeDasharray={pend ? "7 5" : undefined} />
+                              {pend && <line data-testid="model-edge-hit" x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth="16" style={{ cursor: "pointer" }} onClick={() => reviewPair(e.from, e.to)}><title>Suggested link. Click to see the evidence and approve or reject it.</title></line>}
+                              <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 4} textAnchor="middle" fontSize="10" fill={pend ? "#fbbf24" : "#9be7c4"} style={{ paintOrder: "stroke", stroke: "#161616", strokeWidth: 3, pointerEvents: "none" }}>{e.label}</text></g>); })}
                         </svg>
                         {nodes.map((n) => {
                           const fact = n.kind === "fact"; const isLoose = n.kind === "loose"; const w = fact ? 170 : 144, h = fact ? 66 : 52; const stt = statusOf(n); const target = over === n.dataset;
@@ -5999,7 +6055,7 @@
                               <div style={{ fontSize: fact ? 13 : 11, fontWeight: 700, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", pointerEvents: "none" }}>{trunc(n.title)}</div>
                               <div style={{ fontSize: 9, color: target ? "#7dd3fc" : "#A0A0A0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", pointerEvents: "none" }}>{target ? "Drop to link" : sub}{!target && n.columns ? " · " + n.columns + " columns" : ""}</div>
                               {stt && <div data-testid="model-node-status" style={{ visibility: target ? "hidden" : "visible", pointerEvents: "none", fontSize: 9, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: stt.k === "linked" ? "#8ef4b2" : stt.k === "beside" ? "#93c5fd" : stt.k === "main" ? "#fbbf24" : "#808080" }}>{stt.t}</div>}
-                              {isLoose && <button type="button" data-testid="model-loose-remove" title="Take it out of the picture (nothing is deleted)" onClick={(e) => { e.stopPropagation(); setLoose(loose.filter((l) => l.dataset !== n.dataset)); }} style={{ position: "absolute", top: 1, right: 4, color: "#A0A0A0", fontSize: 13, lineHeight: 1, background: "transparent", border: "none", cursor: "pointer" }}>×</button>}
+                              {isLoose && <button type="button" data-testid="model-loose-remove" title="Take it out of the picture (nothing is deleted)" onClick={(e) => { e.stopPropagation(); stage(stagedIds.filter((x) => x !== n.dataset)); }} style={{ position: "absolute", top: 1, right: 4, color: "#A0A0A0", fontSize: 13, lineHeight: 1, background: "transparent", border: "none", cursor: "pointer" }}>×</button>}
                             </div>
                           );
                         })}
@@ -6010,7 +6066,7 @@
                     </div>}
                   </div>
                 </div>
-                <div className="text-[10px] text-[#808080]">Solid lines: tables the fact table points to. Dashed: more detailed tables that point into it. Click a table to open it in the data panel. <b>Drop another table on a box to link the two.</b> <b>Drag a table onto the panel</b>, or double-click it, to see it beside the table already there. {dockMain ? "Green outline: has an approved link to the table in the panel." : "Open a table in the panel and the tables linked to it light up here."}</div>
+                <div className="text-[10px] text-[#808080]"><b className="text-[#34d399]">Green line</b>: an approved link. <b className="text-amber-400">Amber dashed line</b>: a link SAMM suggests, waiting for you (click it to see the evidence and approve or reject it). Click a table to open it in the data panel. <b>Drop another table on a box to link the two.</b> <b>Drag a table onto the panel</b>, or double-click it, to see it beside the table already there. {dockMain ? "Green outline: has an approved link to the table in the panel." : "Open a table in the panel and the tables linked to it light up here."}</div>
                 {st.fact && st.unlinked.length > 0 && <div data-testid="model-unlinked" className="text-[11px] text-amber-200">Not linked to the fact table yet: {st.unlinked.map((u) => u.title).join(", ")}.</div>}
               </div>
             )}
@@ -6133,7 +6189,7 @@
               <h3 className="text-sm font-bold text-white">Staging: build a new fact table for {clientLabel || "this client"}</h3>
               <p className="text-[11px] text-[#808080]">Choose a <b className="text-[#C0C0C0]">base table</b>. SAMM offers the tables linked to it with the links you approved. You check a preview first; nothing is created until you press Build. The new fact table is a Gold view over your existing Gold views (no second copy of any data) and sits next to SAMM's own suggestion.</p>
               <ErrBox err={err} />
-              {opts && opts.facts.length > 0 && (
+              {opts && (opts.facts || []).length > 0 && (
                 <div data-testid="stage-facts" className="space-y-2">
                   <div className="text-xs font-semibold text-white">Fact tables you built</div>
                   {opts.facts.map((f) => (
@@ -6161,7 +6217,7 @@
                   {((opts && opts.bases) || []).map((b) => <option key={b.dataset} value={b.dataset}>{b.title}</option>)}
                 </select></label>
               {!opts && !err && <div className="text-xs text-[#A0A0A0]">Loading…</div>}
-              {opts && opts.bases.length === 0 && <div className="text-xs text-amber-200">There are no Gold tables yet. Build a Gold view for a table first.</div>}
+              {opts && (opts.bases || []).length === 0 && <div className="text-xs text-amber-200">There are no Gold tables yet. Build a Gold view for a table first.</div>}
               {base && !bo && !err && <div className="text-xs text-[#A0A0A0]">Looking at the approved links…</div>}
               {bo && bo.message && <div data-testid="stage-nolinks" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{bo.message}</div>}
             </div>
@@ -6298,13 +6354,13 @@
         const isEngineerRole = ["engineer", "admin", "system_admin"].includes(session.identity ? session.identity.role : "");
         const [tab, setTab] = useState(mode === "connections" ? "upload" : "gold");
         useEffect(() => {        // v81: "Show the picture" in the chat opens the Links tab, where the data model picture lives
-          const go = () => { if (mode === "datasets") setTab("links"); };
+          const go = () => { if (mode === "datasets") setTab(isEngineerRole ? "stage" : "links"); };
           try { if (sessionStorage.getItem("samm-open-model") === "1") go(); } catch (_) { /* optional */ }
           window.addEventListener("samm-open-model", go); return () => window.removeEventListener("samm-open-model", go);
         }, [mode]);
         useEffect(() => { setTab((t) => (mode === "connections" ? "upload" : (DS_TABS.includes(t) ? t : "gold"))); }, [mode]);
         useEffect(() => {        // v82: "take me to ..." from the chat. Nothing changes here except which screen and tab is open.
-          const TAB_OF = { stage: "stage", map: "gold", links: "links", model: "links", gold: "gold", silver: "silver", bronze: "bronze", access: "access", describe: "describe" };
+          const TAB_OF = { stage: "stage", map: "gold", links: isEngineerRole ? "stage" : "links", model: isEngineerRole ? "stage" : "links", gold: "gold", silver: "silver", bronze: "bronze", access: "access", describe: "describe" };
           const run = (d) => {
             if (!d || !d.place) return;
             if (d.place === "connections") { if (onMode) onMode("connections"); return; }
@@ -6596,7 +6652,7 @@
         const goDs = (p) => { setDsPhase(p); setDsReached((r) => Math.max(r, DS_ORDER.indexOf(p))); };
         const [dsClient, setDsClient] = useState(null);      // the client the Connections screen was working on, when it is not the one picked in the sidebar
         useEffect(() => { setDsPhase("choose"); setDsReached(0); setDsClient(null); setDsSel(null); }, [acting]);
-        const openDatasets = () => { setDsPhase("choose"); setDsReached(0); setDsSel(null); setDsClient(wizClient && wizClient !== acting ? wizClient : null); goTab("links"); };
+        const openDatasets = () => { setDsPhase("choose"); setDsReached(0); setDsSel(null); setDsClient(wizClient && wizClient !== acting ? wizClient : null); goTab(isEngineerRole ? "stage" : "links"); };
         const wizLive = wizItems.some(liveItem);
         const wizWaiting = wizDs.some((d) => d.state === "approval");
         const wizReady = wizDs.length > 0 && !wizLive && !wizWaiting;
@@ -6615,7 +6671,7 @@
           })();
         }, [wizReady, wizClient]);
         // v72: the data dock works on the client this screen is on: Connections uses its client box, Datasets uses the client it was opened for (or the sidebar one)
-        const dockClientNow = mode === "datasets" ? ((tab === "links" && dsClient) || acting || "") : (wizClient || "");
+        const dockClientNow = mode === "datasets" ? (((tab === "links" || tab === "stage") && dsClient) || acting || "") : (wizClient || "");
         useEffect(() => { dockClientStore.set(dockClientNow); }, [dockClientNow]);
         useEffect(() => () => dockClientStore.set(null), []);
         const srcVisible = phase === "connect" || phase === "tables";
@@ -6636,7 +6692,7 @@
               {mode === "connections" && <OnboardStepper phase={phase} reached={reached} onGo={goPhase} clientLabel={wizClient ? wizLabel : ""} />}
               {mode !== "connections" && (
               <div data-testid="onb-tabs" role="tablist" className="flex flex-wrap gap-2 border-b border-[#2D2D2D] pb-3">
-                {[["bronze", "Bronze", "The original files, exactly as uploaded"], ["silver", "Silver", "Converted tables"], ["links", "Links & drill-down", "Tables that belong together"], ["stage", "Staging", "Build a new fact table around a base table"], ["gold", "Gold views", "Ready to use: ask questions, publish reports"], ["describe", "Describe rules", "Write data rules or a calculated column in plain words"], ["access", "Access & review", "Which analysts see which dataset, and rows that break a rule"], ["tools", "Teach & test", "Teach SAMM and self-test"]].filter(([id]) => id !== "stage" || isEngineerRole).map(([id, label, tip]) => (
+                {[["bronze", "Bronze", "The original files, exactly as uploaded"], ["silver", "Silver", "Converted tables"], ["links", "Links & drill-down", "Tables that belong together"], ["stage", "Staging", "Stage tables, link them (Auto link), review the links and build fact tables"], ["gold", "Gold views", "Ready to use: ask questions, publish reports"], ["describe", "Describe rules", "Write data rules or a calculated column in plain words"], ["access", "Access & review", "Which analysts see which dataset, and rows that break a rule"], ["tools", "Teach & test", "Teach SAMM and self-test"]].filter(([id]) => (id !== "stage" || isEngineerRole) && (id !== "links" || !isEngineerRole)).map(([id, label, tip]) => (
                   <button key={id} role="tab" aria-selected={tab === id} title={tip} data-testid={"onb-tab-" + id} onClick={() => { setTab(id); if (id === "bronze" && !history.open) loadHistory(history.limit); }}
                     className={"px-3 py-1.5 rounded-lg text-xs font-semibold border transition " + (tab === id ? "border-amber-500 bg-amber-500/10 text-amber-300" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600 hover:text-white")}>{label}</button>
                 ))}
@@ -6876,11 +6932,17 @@
 
             {tab === "silver" && <SilverTab api={api} onAsk={onAsk} tick={viewsTick} />}
             {tab === "gold" && <GoldViews api={api} onAsk={onAsk} tick={viewsTick} />}
-            {tab === "links" && (["engineer", "admin", "system_admin"].includes(session.identity ? session.identity.role : "")
-              ? <DatasetsWizard key={dsClient || acting} api={dsClient ? apiFor(dsClient) : api} role={session.identity ? session.identity.role : ""} clientLabel={(clientNames || {})[dsClient || acting] || dsClient || acting || ""} phase={dsPhase} reached={dsReached} onGo={goDs} sel={dsSel} onSel={setDsSel} onAsk={onAsk}
+            {tab === "links" && !isEngineerRole && <LinksPanel key={acting} api={api} role={session.identity ? session.identity.role : ""} />}
+            {(tab === "stage" || (tab === "links" && isEngineerRole)) && isEngineerRole && (
+              <div data-testid="staging-tab" className="space-y-5">
+                <DatasetsWizard key={dsClient || acting} api={dsClient ? apiFor(dsClient) : api} role={session.identity ? session.identity.role : ""} clientLabel={(clientNames || {})[dsClient || acting] || dsClient || acting || ""} phase={dsPhase} reached={dsReached} onGo={goDs} sel={dsSel} onSel={setDsSel} onAsk={onAsk}
                   onChanged={() => { viewsChanged(); setViewsTick((n) => n + 1); }} onReports={() => onMode && onMode("dashboard")} onConnections={() => onMode && onMode("connections")} />
-              : <LinksPanel key={acting} api={api} role={session.identity ? session.identity.role : ""} />)}
-            {tab === "stage" && isEngineerRole && <StagingTab key={dsClient || acting} api={dsClient ? apiFor(dsClient) : api} clientLabel={(clientNames || {})[dsClient || acting] || dsClient || acting || ""} />}
+                <details open data-testid="staging-factbuilder" className="rounded-xl border border-[#2D2D2D] bg-[#1B1B1B]">
+                  <summary className="cursor-pointer px-4 py-3 text-sm font-bold text-white">Build a new fact table (Staging tool)</summary>
+                  <div className="px-4 pb-4"><StagingTab key={dsClient || acting} api={dsClient ? apiFor(dsClient) : api} clientLabel={(clientNames || {})[dsClient || acting] || dsClient || acting || ""} /></div>
+                </details>
+              </div>
+            )}
             {tab === "describe" && <VibeData key={acting} api={api} />}
             {tab === "access" && <AccessReview key={acting} api={api} role={session.identity ? session.identity.role : ""} />}
             {tab === "tools" && <CardTabs id="tools" cards={[{ id: "teach", title: "Teach SAMM", node: <TeachPanel api={api} /> }, { id: "selftest", title: "Self-test", node: <SelfTestPanel api={api} /> }]} />}
@@ -7698,6 +7760,10 @@
         const closeChat = () => { setChatOpen(false); setSplit(null); };
         useEffect(() => { if (!panelVisible) setChatMin(false); }, [panelVisible]);
         const openChat = () => { setChatMin(false); setChatOpen(true); };
+        useEffect(() => {          // v88: Auto link posts its analysis here. Pressing Auto link is the person asking, so the chat opens; it can be closed as usual.
+          const on = (e) => { const d = e && e.detail; if (!d || !d.text) return; addMessage({ role: "assistant", text: String(d.text) }); setChatMin(false); setChatOpen(true); };
+          window.addEventListener("samm-chat-post", on); return () => window.removeEventListener("samm-chat-post", on);
+        }, []);
         const chatSize = chatMin ? CHAT_STRIP : (wide ? chatWNow : chatHNow);
         useEffect(() => {
           if (!panelVisible || hidden) return undefined;   // v74: while the MCP portal is on screen, SAMM's chat does not take room from it
@@ -7922,7 +7988,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v87</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v88</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
