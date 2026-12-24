@@ -3025,7 +3025,7 @@
       });
       function useDockPublish(ctx) {
         const key = ctx ? ctx.key : "";
-        const sig = ctx ? JSON.stringify([ctx.key, ctx.title, ctx.subtitle, ctx.dataset, ctx.dbId, ctx.dbKey, ctx.link ? [ctx.link.a, ctx.link.b] : null, ctx.after ? [ctx.after.sig, ctx.after.dirty] : null, ctx.suggested || null, ctx.kind]) : "";
+        const sig = ctx ? JSON.stringify([ctx.key, ctx.title, ctx.subtitle, ctx.dataset, ctx.dbId, ctx.dbKey, ctx.dbCompare || null, ctx.link ? [ctx.link.a, ctx.link.b] : null, ctx.after ? [ctx.after.sig, ctx.after.dirty] : null, ctx.suggested || null, ctx.kind]) : "";
         useEffect(() => { if (ctx) dockStore.set(ctx); }, [sig]);
         useEffect(() => () => { if (key) dockStore.clear(key); }, [key]);
       }
@@ -3077,6 +3077,30 @@
       // v71: the dock is always on once a client has chosen tables. A step that publishes its own table (a database table, a link, a mapping) takes over;
       // otherwise the dock shows the client's most recent table, with a picker to switch, on the Connections and Datasets screens.
       // v84: the second table in the data panel. It has its own Preview / Statistics and layer tabs, search and column picker, and reads exactly what the first one reads.
+      // v87: the second source table in the data panel while tables are being chosen (rows read straight from the database, read-only)
+      function DbComparePane({ api, dbId, dbKey, tables, onPick, onClose, onSwap }) {
+        const [last, setLast] = useState(null);
+        useEffect(() => { setLast(null); }, [dbKey]);
+        const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
+        return (
+          <div data-testid="dock-dbcmp" data-key={dbKey} className="flex-1 min-w-0 min-h-0 flex flex-col border-l-2 border-[#3D3D3D]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
+              <span className="text-[#808080]">Compare:</span>
+              <select data-testid="dock-dbcmp-pick" aria-label="Choose the table to compare with" value={dbKey} onChange={(e) => onPick && onPick(e.target.value)} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[260px]">
+                {(tables.some((t) => t.key === dbKey) ? tables : [{ key: dbKey }, ...tables]).map((t) => <option key={t.key} value={t.key}>{t.key}</option>)}
+              </select>
+              <span data-testid="dock-dbcmp-summary" className="text-[#A0A0A0]">{meta}</span>
+              <span className="flex-1" />
+              {onSwap && <button data-testid="dock-dbcmp-swap" onClick={onSwap} title="Swap the two tables" className="border border-[#3D3D3D] hover:border-amber-500 text-white px-2 py-0.5 rounded whitespace-nowrap">⇄ Swap</button>}
+              <button data-testid="dock-dbcmp-close" onClick={onClose} aria-label="Close the second table" className="border border-[#3D3D3D] hover:border-red-700 text-white px-2 py-0.5 rounded">✕</button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-auto p-3 space-y-2">
+              <div className="text-[11px] text-[#808080]">Rows read straight from the database. Nothing is saved or changed.</div>
+              <RowsPreview key={dbId + "|" + dbKey} testid="dockdb" fill load={(n) => api({ action: "db_peek", id: dbId, key: dbKey, limit: n })} onLoaded={setLast} />
+            </div>
+          </div>
+        );
+      }
       function ComparePane({ api, dataset, title, tables, canBronze, hl, onPick, onClose, onSwap, startLayer }) {
         const staged = String(dataset).startsWith("silver_fact_");
         const layers = canBronze && !staged ? [["silver", "Silver · converted rows"], ["bronze", "Bronze · original file"], ["gold", "Gold · business view"]] : [["gold", "Gold · business view"]];
@@ -3148,7 +3172,7 @@
           const on = (e) => { const d = (e && e.detail) || {}; if (!d.dataset) return; wantLayer.current = d.layer || ""; setAmbDs(d.dataset); setAmbClosed(""); saveCollapsed(false); if (d.layer) setView(d.layer); };
           window.addEventListener("samm-show-table", on); return () => window.removeEventListener("samm-show-table", on);
         }, []);
-        const [h, setH] = useState(() => { try { const v = Number(localStorage.getItem("samm-dock-h")); if (v >= 160) return v; } catch (_) { /* no storage */ } return Math.round((window.innerHeight || 800) * 0.4); });
+        const [h, setH] = useState(() => { try { const v = Number(localStorage.getItem("samm-dock-h")); if (v >= 160) return v; } catch (_) { /* no storage */ } return Math.round((window.innerHeight || 800) * 0.3); });
         const hRef = useRef(h); hRef.current = h;
         const [viewRaw, setView] = useState("");
         const [sub, setSub] = useState("preview");
@@ -3270,6 +3294,7 @@
         const cmpTitle = cmpOn ? friendlyDs(cmp.dataset, (dsList.find((d) => d.dataset === cmp.dataset) || {}).title) : "";
         const linkNote = cmpOn && ctx.kind === "link" ? "Showing " + cmpTitle + " beside the link you are reviewing." : cmpOn ? (linkBetween ? "Linked: " + ctx.title + "." + mainHl + " = " + cmpTitle + "." + cmpHl + " (approved link). The linked columns are highlighted in both tables." : "No approved link between these two tables, so no columns are highlighted.") : "";
         const canCompare = ctx.kind === "dataset" || ctx.kind === "link";
+        const dbCmp = !!(ctx.kind === "db" && ctx.dbCompare && ctx.dbCompare !== ctx.dbKey);        // v87: two source tables side by side while choosing tables
         const tableBits = (<>
               <span className="text-[#808080]">Table:</span>
               {ctx.ambient && dsList.length > 1
@@ -3305,7 +3330,7 @@
             <div data-testid="dock-handle" role="separator" aria-label="Drag to resize the data panel" onPointerDown={startDrag} className="h-1.5 flex-none cursor-row-resize bg-[#2D2D2D] hover:bg-amber-500/60" />
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">
               {dockClientName && <><span className="text-[#808080]">Client:</span><b data-testid="dock-client" className="text-amber-300">{dockClientName}</b></>}
-              {!cmpOn && tableBits}
+              {!cmpOn && !dbCmp && tableBits}
               {canCompare && !cmpOn && dsList.length > 1 && (
                 <select data-testid="dock-compare-pick" aria-label="Compare with another table" value="" onChange={(e) => { if (e.target.value) applyCompare({ dataset: e.target.value }); }} className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-1.5 py-0.5 text-white max-w-[200px]">
                   <option value="">Compare with…</option>
@@ -3321,7 +3346,7 @@
             {cmpOn && linkNote && <div data-testid="dock-cmp-link" className="flex-none px-3 py-1 text-[11px] text-[#A0A0A0] border-b border-[#2D2D2D]">{linkNote}</div>}
             <div className={"flex-1 min-h-0 flex " + (narrow ? "flex-col" : "flex-row")}>
             <div data-testid="dock-main-pane" className="flex-1 min-h-0 min-w-0 flex flex-col">
-            {cmpOn && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">{tableBits}</div>}
+            {(cmpOn || dbCmp) && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs border-b border-[#2D2D2D] flex-none">{tableBits}</div>}
             {(
               <div className="flex-1 min-h-0 min-w-0 overflow-auto p-3 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -3340,6 +3365,7 @@
               </div>
             )}
             </div>
+            {dbCmp && <DbComparePane api={ctx.api} dbId={ctx.dbId} dbKey={ctx.dbCompare} tables={ctx.dbTables || []} onPick={ctx.onComparePick} onClose={ctx.onCompareClose} onSwap={ctx.onSwap} />}
             {cmpOn && <ComparePane api={ctx.api} dataset={cmp.dataset} title={cmpTitle} tables={dsList} canBronze={canBronze} hl={cmpHl} startLayer={cmp.layer} onPick={(d) => setCmp({ dataset: d })} onClose={() => setCmp(null)} onSwap={ctx.ambient ? swapTables : null} />}
             </div>
           </div>
@@ -4779,6 +4805,99 @@
         if (/ssl|certificate|tls/i.test(m)) return ["The secure connection failed. Try again with Check the server's certificate unticked, or ask for the server's certificate to be installed."];
         return ["Check the server address, port, user name, password and database name, one box at a time."];
       }
+      // v87: choose the tables of a database by dragging them from its own list into the staging area. The staged tables ARE the ticked tables, so Next, the schedule and the row limit work exactly as before.
+      const DB_TABLE_MIME = "application/x-samm-dbtable";
+      function DbWorkspace({ tabs, pick, setPick, incr, setIncr, run, left, right, onShow, onUnstage, stLabel, busy }) {
+        const [q, setQ] = useState("");
+        const [over, setOver] = useState(false);
+        const [dragging, setDragging] = useState(false);
+        const staged = tabs.filter((x) => pick[x.key]);
+        const list = tabs.filter((x) => !q || x.key.toLowerCase().includes(q.toLowerCase()));
+        const runOf = (k) => (run && run.tables ? run.tables.find((t) => t.key === k) : null);
+        const add = (k) => { const x = tabs.find((t) => t.key === k); if (x && x.readable) setPick((p) => ({ ...p, [k]: true })); };
+        const remove = (k) => { setPick((p) => { const n = { ...p }; delete n[k]; return n; }); onUnstage(k); };
+        const addAll = () => setPick((p) => { const n = { ...p }; tabs.forEach((x) => { if (x.readable && x.kind === "table") n[x.key] = true; }); return n; });
+        const startDrag = (e, k) => {
+          try { e.dataTransfer.setData(DB_TABLE_MIME, JSON.stringify({ key: k })); e.dataTransfer.setData("text/plain", k); e.dataTransfer.effectAllowed = "copy"; } catch (_) { /* fine */ }
+          window.__sammDbDrag = k; setDragging(true);
+        };
+        const endDrag = () => { window.__sammDbDrag = null; setDragging(false); setOver(false); };
+        const hasDb = (e) => !!window.__sammDbDrag || Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes(DB_TABLE_MIME);
+        const stateOf = (x) => { const r = runOf(x.key); if (!r) return "staged"; return r.status === "error" ? "failed" : (r.status === "queued" ? "queued" : r.status === "running" ? "running" : "loaded"); };
+        const chipCls = { staged: "text-[#A0A0A0]", queued: "text-amber-300", running: "text-amber-300", loaded: "text-green-300", failed: "text-red-300" };
+        const paneOf = (k) => (k === left ? "A" : k === right ? "B" : "");
+        const rowsTxt = (x) => (x.rows != null ? Number(x.rows).toLocaleString() + " rows · " : "") + x.columns + " columns";
+        return (
+          <div data-testid="db-workspace" className="space-y-2">
+            <div className="text-[11px] text-[#A0A0A0]">Drag the tables you want from the list into the staging area (or press +). Click a table to see its rows in the panel at the bottom; click another one to see the two side by side. Nothing is brought in until you press Next.</div>
+            <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
+              <div data-testid="ws-list-box" style={{ width: 250, flex: "0 0 250px", display: "flex", flexDirection: "column", gap: 6 }} className="border border-[#2D2D2D] rounded-lg p-2">
+                <div className="text-white font-semibold">Tables in the database <span data-testid="ws-list-count" className="text-[#808080] font-normal">({tabs.length})</span></div>
+                <input data-testid="ws-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a table" aria-label="Find a table" className="bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-white text-xs" />
+                <div data-testid="ws-list" style={{ overflow: "auto", maxHeight: 320, minHeight: 120 }}>
+                  {list.length === 0 && <div className="text-[#808080] py-2">No table matches.</div>}
+                  {list.map((x) => {
+                    const on = !!pick[x.key];
+                    return (
+                      <div key={x.key} data-testid="ws-row" data-key={x.key} data-staged={on ? "yes" : "no"} data-readable={x.readable ? "yes" : "no"} draggable={x.readable && !on} onDragStart={(e) => startDrag(e, x.key)} onDragEnd={endDrag}
+                        style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 6px", borderBottom: "1px solid #262626", cursor: x.readable && !on ? "grab" : "default", opacity: on ? 0.55 : 1 }}>
+                        <div style={{ flex: 1, minWidth: 0 }} role="button" tabIndex={0} title="Show the rows of this table in the panel at the bottom" onClick={() => onShow(x.key)} onKeyDown={(e) => { if (e.key === "Enter") onShow(x.key); }}>
+                          <div className="font-mono text-white" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.key}</div>
+                          <div className="text-[10px] text-[#808080]">{x.kind === "view" ? "view · " : ""}{rowsTxt(x)}{!x.readable ? " · cannot be read" : ""}</div>
+                        </div>
+                        {on ? <span data-testid="ws-in" className="text-[10px] text-green-300 whitespace-nowrap">in staging</span>
+                          : <button data-testid="ws-add" disabled={!x.readable} onClick={() => add(x.key)} aria-label={"Add " + x.key + " to the staging area"} title="Add to the staging area" className="border border-[#3D3D3D] hover:border-amber-500 disabled:opacity-40 text-white px-1.5 rounded">+</button>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div data-testid="ws-canvas" data-over={over ? "yes" : "no"} data-dragging={dragging ? "yes" : "no"}
+                onDragOver={(e) => { if (hasDb(e)) { e.preventDefault(); try { e.dataTransfer.dropEffect = "copy"; } catch (_) { /* fine */ } if (!over) setOver(true); } }}
+                onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
+                onDrop={(e) => {
+                  let k = null; try { const raw = e.dataTransfer.getData(DB_TABLE_MIME); if (raw) k = JSON.parse(raw).key; } catch (_) { /* use the shared copy */ }
+                  k = k || window.__sammDbDrag; if (k) { e.preventDefault(); add(k); }
+                  endDrag();
+                }}
+                style={{ flex: "1 1 320px", minWidth: 280, minHeight: 200, maxHeight: 360, overflow: "auto", border: "2px dashed " + (over ? "#fbbf24" : dragging ? "#92752e" : "#3D3D3D"), borderRadius: 10, padding: 8, background: over ? "rgba(251,191,36,0.07)" : "#161616" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                  <span className="text-white font-semibold">Staging area</span>
+                  <span data-testid="ws-count" className="text-[#808080]">{staged.length} table{staged.length === 1 ? "" : "s"}</span>
+                  <span style={{ flex: 1 }} />
+                  <button data-testid="ws-add-all" onClick={addAll} disabled={busy} className="underline text-[#C0C0C0] hover:text-amber-300 disabled:opacity-40">Add all tables</button>
+                  <button data-testid="ws-clear" onClick={() => { setPick({}); staged.forEach((x) => onUnstage(x.key)); }} disabled={busy || staged.length === 0} className="underline text-[#C0C0C0] hover:text-amber-300 disabled:opacity-40">Clear</button>
+                </div>
+                {staged.length === 0 && <div data-testid="ws-empty" style={{ padding: "28px 8px", textAlign: "center" }} className="text-[#808080]">Drop tables here. SAMM brings in the tables you stage when you press Next, and links the ones that belong together.</div>}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {staged.map((x) => {
+                    const st = stateOf(x); const r = runOf(x.key); const pane = paneOf(x.key);
+                    return (
+                      <div key={x.key} data-testid="ws-box" data-key={x.key} data-state={st} data-pane={pane} role="button" tabIndex={0} onClick={() => onShow(x.key)} onKeyDown={(e) => { if (e.key === "Enter") onShow(x.key); }}
+                        title="Show the rows of this table in the panel at the bottom"
+                        style={{ width: 190, cursor: "pointer", padding: 8, borderRadius: 8, background: "#222", border: "2px solid " + (pane === "A" ? "#f59e0b" : pane === "B" ? "#38bdf8" : "#3D3D3D") }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          {pane && <span data-testid="ws-pane" style={{ fontSize: 10, padding: "0 5px", borderRadius: 4, background: pane === "A" ? "#f59e0b" : "#38bdf8", color: "#111", fontWeight: 700 }}>{pane}</span>}
+                          <span className="font-mono text-white" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.key}</span>
+                          <button data-testid="ws-remove" disabled={busy} onClick={(e) => { e.stopPropagation(); remove(x.key); }} aria-label={"Take " + x.key + " out of the staging area"} title="Take it out of the staging area" className="text-[#A0A0A0] hover:text-red-300 disabled:opacity-40">×</button>
+                        </div>
+                        <div className="text-[10px] text-[#808080]">{rowsTxt(x)}</div>
+                        <div data-testid="ws-box-state" className={"text-[11px] " + (chipCls[st] || "")}>{r ? ((stLabel[r.status] || r.status) + (r.rows != null ? " · " + Number(r.rows).toLocaleString() + " rows" : "") + (r.error ? ": " + r.error : "")) : "Ready to bring in"}</div>
+                        {x.incremental && !r && (
+                          <label className="flex items-center gap-1 text-[10px] text-[#C0C0C0]" onClick={(e) => e.stopPropagation()} title={"After the first full load, only rows where " + x.incremental.column + " is newer are read."}>
+                            <input data-testid="ws-incr" type="checkbox" checked={!!incr[x.key]} onChange={(e) => setIncr({ ...incr, [x.key]: e.target.checked })} /> only new rows next time
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
       function DbPanel({ client: clientProp, clientName, apiFor, onJobs, clients, clientNames, canAddClient, onClientsChanged, onPhase, onClientPicked }) {
         const [client, setClient] = useState(clientProp);       // v61: the client this panel works on (follows the page, or the client a connection was just saved under)
         useEffect(() => { setClient(clientProp); }, [clientProp]);
@@ -4804,7 +4923,20 @@
         const [tryErr, setTryErr] = useState(null);           // v68: result of "Test connection" inside the form
         const [tryOk, setTryOk] = useState("");
         const [peekKey, setPeekKey] = useState(null);         // v69: the database table whose first rows are being previewed (v70: shown in the data dock)
-        useDockPublish(sel && peekKey ? { key: "db:" + sel.id + ":" + peekKey, kind: "db", title: peekKey, subtitle: sel.name, api, dbId: sel.id, dbKey: peekKey, onClose: () => setPeekKey(null) } : null);
+        const [wsMode, setWsModeRaw] = useState(() => { try { return sessionStorage.getItem("samm-db-mode") === "list" ? "list" : "workspace"; } catch (_) { return "workspace"; } });
+        const setWsMode = (m) => { setWsModeRaw(m); try { sessionStorage.setItem("samm-db-mode", m); } catch (_) { /* optional */ } };
+        const wsOn = wsMode === "workspace";
+        const [wsLeft, setWsLeft] = useState(null);       // v87: the table in the first pane of the data panel
+        const [wsRight, setWsRight] = useState(null);     // v87: the table beside it
+        const wsShow = (k) => { if (!wsLeft || wsLeft === k) { setWsLeft(k); return; } setWsRight(k); };   // first click fills the left pane, later clicks fill the right one
+        const wsDrop = (k) => { if (wsLeft === k) { setWsLeft(wsRight && wsRight !== k ? wsRight : null); setWsRight(null); } else if (wsRight === k) setWsRight(null); };
+        const wsSwap = () => { const a = wsLeft, b = wsRight; setWsLeft(b); setWsRight(a); };
+        useEffect(() => { setWsLeft(null); setWsRight(null); }, [sel ? sel.id : ""]);
+        const dockKey = wsOn ? wsLeft : peekKey;
+        useDockPublish(sel && tabs && dockKey ? { key: "db:" + sel.id + ":" + (wsOn ? "ws" : dockKey), kind: "db", title: dockKey, subtitle: sel.name, api, dbId: sel.id, dbKey: dockKey,
+          dbCompare: wsOn ? wsRight : null, dbTables: wsOn ? tabs.filter((x) => x.readable).map((x) => ({ key: x.key })) : null,
+          onClose: () => { if (wsOn) { setWsLeft(null); setWsRight(null); } else setPeekKey(null); },
+          onCompareClose: () => setWsRight(null), onComparePick: (k) => setWsRight(k), onSwap: wsSwap } : null);
         const [removing, setRemoving] = useState(null);       // v68: a connection being removed (confirmed by typing delete)
         const [typedDel, setTypedDel] = useState("");
         const off = new Date().getTimezoneOffset() / 60;              // local -> UTC hours
@@ -5042,8 +5174,19 @@
             )}
             {sel && tabs && (
               <div data-testid="db-tables" className="space-y-2 border border-[#2D2D2D] rounded-lg p-3">
-                <div className="text-white font-semibold">{sel.name}: which tables?</div>
-                <div className="flex flex-wrap items-center gap-3 text-[#C0C0C0]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-white font-semibold">{sel.name}: which tables?</div>
+                  <span className="flex-1" />
+                  <div role="group" aria-label="How to choose the tables" className="flex gap-1">
+                    <button data-testid="db-mode-workspace" aria-pressed={wsOn} onClick={() => setWsMode("workspace")} className={"px-2 py-1 rounded border text-[11px] " + (wsOn ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white")}>Drag and drop</button>
+                    <button data-testid="db-mode-list" aria-pressed={!wsOn} onClick={() => setWsMode("list")} className={"px-2 py-1 rounded border text-[11px] " + (!wsOn ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white")}>Tick list</button>
+                  </div>
+                </div>
+                {wsOn ? (
+                  <DbWorkspace tabs={tabs} pick={pick} setPick={setPick} incr={incr} setIncr={setIncr} run={run} left={wsLeft} right={wsRight} onShow={wsShow} onUnstage={wsDrop} stLabel={stLabel} busy={!!busy} />
+                ) : (
+                <>
+<div className="flex flex-wrap items-center gap-3 text-[#C0C0C0]">
                   <button data-testid="db-all" onClick={() => { const p = {}; tabs.forEach((x) => { if (x.readable && x.kind === "table") p[x.key] = true; }); setPick(p); }} className="underline">All tables</button>
                   <button data-testid="db-none" onClick={() => setPick({})} className="underline">None</button>
                   <input data-testid="db-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find a table" className={field + " w-44"} />
@@ -5065,6 +5208,8 @@
                     </div>
                   ))}
                 </div>
+                </>
+                )}
                 <div className="flex flex-wrap items-center gap-3 text-[#C0C0C0]">
                   <label className="flex items-center gap-2">Refresh
                     <select data-testid="db-every" value={sched.every} onChange={(e) => setSched({ ...sched, every: e.target.value })} className={field}>
@@ -5087,7 +5232,7 @@
                 </div>
                 <label className="flex items-center gap-2 text-[#C0C0C0]"><input data-testid="db-to-reports" type="checkbox" checked={toReports} onChange={(e) => setToReports(e.target.checked)} /> Also publish a report for each table when it is loaded (you can do this later, after linking and mapping)</label>
                 <div className="flex flex-wrap gap-2">
-                  <button data-testid="db-extract" onClick={extract} disabled={!!busy || nSel === 0} className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm px-4 py-2 rounded-lg">{busy === "run" ? "Extracting..." : "Extract " + nSel + " table" + (nSel === 1 ? "" : "s") + " now"}</button>
+                  <button data-testid="db-extract" onClick={extract} disabled={!!busy || nSel === 0} className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm px-4 py-2 rounded-lg">{busy === "run" ? "Extracting..." : wsOn ? "Next: bring in " + nSel + " table" + (nSel === 1 ? "" : "s") : "Extract " + nSel + " table" + (nSel === 1 ? "" : "s") + " now"}</button>
                   <button data-testid="db-keep" onClick={keepSel} disabled={!!busy} className="border border-[#3D3D3D] hover:border-amber-500 text-white text-sm px-4 py-2 rounded-lg">Save choices only</button>
                   <button onClick={() => { setSel(null); setTabs(null); }} className="border border-[#3D3D3D] text-white text-sm px-4 py-2 rounded-lg">Close</button>
                 </div>
@@ -5832,7 +5977,7 @@
                     </div>
                   </div>
                   <div style={{ flex: "1 1 480px", minWidth: 0 }}>
-                    <div ref={wrapRef} data-testid="model-wrap" data-over={over === "canvas" ? "yes" : "no"} {...overProps("canvas", dropOnCanvas)} className="w-full rounded-lg bg-[#161616]" style={{ position: "relative", overflow: "hidden", height: Math.round(H * sc), border: "1px solid " + (over === "canvas" ? "#38bdf8" : "#2D2D2D") }}>
+                    <div ref={wrapRef} data-testid="model-wrap" data-over={over === "canvas" ? "yes" : "no"} {...overProps("canvas", dropOnCanvas)} className="w-full rounded-lg bg-[#161616]" style={{ position: "relative", overflow: full ? "hidden" : "auto", height: full ? Math.round(H * sc) : Math.min(Math.round(H * sc), Math.max(300, (typeof window !== "undefined" ? (window.innerHeight || 900) : 900) - dockH - 280)), border: "1px solid " + (over === "canvas" ? "#38bdf8" : "#2D2D2D") }}>
                       {!st.fact && loose.length === 0 && <div data-testid="model-canvas-hint" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#808080", fontSize: 12, pointerEvents: "none" }}>Drag a table here to add it to the picture.</div>}
                       {dragNow && canDrop && over === "canvas" && <div data-testid="model-drop-hint" style={{ position: "absolute", left: 8, top: 6, zIndex: 5, fontSize: 11, color: "#7dd3fc", pointerEvents: "none" }}>Drop to add it to the picture</div>}
                       <div style={{ position: "absolute", left: Math.max(0, (cw - W * sc) / 2), top: 0, width: W, height: H, transform: "scale(" + sc + ")", transformOrigin: "0 0" }}>
@@ -6355,8 +6500,11 @@
           setFolder(null); goPhase("tables");
         };
         const [method, setMethod] = useState("files");
+        const wsLinkRef = useRef(null);
+        const [wsLink, setWsLink] = useState({ busy: false, text: "", err: null, tick: 0 });
         const addDbJobs = async ({ client, batch, name, toReports: tr, tables }) => {
           const a = apiFor(client); const ids = [];
+          try { if (sessionStorage.getItem("samm-db-mode") !== "list") wsLinkRef.current = { client, batch }; } catch (_) { wsLinkRef.current = { client, batch }; }      // v87: the drag-and-drop way links the tables by itself once they are in
           // v68: fetch every job first, then add all the cards in ONE update. Adding them one by one made the page re-arrange itself every few seconds and shut the card being reviewed.
           const got = await Promise.all(tables.map(async (t) => { try { const r = await a({ action: "job_get", id: t.job_id }); return { t, job: r && r.job }; } catch (_) { return { t, job: null }; } }));
           const fresh = [];
@@ -6453,6 +6601,19 @@
         const wizWaiting = wizDs.some((d) => d.state === "approval");
         const wizReady = wizDs.length > 0 && !wizLive && !wizWaiting;
         const wizLabel = (clientNames || {})[wizClient] || wizClient || "";
+        useEffect(() => {         // v87: the tables are in: link them without being asked. Strong, clean links are approved; the rest wait in Datasets > Links & drill-down.
+          const pend = wsLinkRef.current;
+          if (!pend || !wizReady || pend.client !== wizClient) return;
+          wsLinkRef.current = null;
+          setWsLink((x) => ({ busy: true, text: "Looking for links between the tables...", err: null, tick: x.tick }));
+          (async () => {
+            try {
+              const r = await autoLinkRun(apiFor(pend.client), (m) => setWsLink((x) => (x.busy ? { ...x, text: m || x.text } : x)));
+              setWsLink((x) => ({ busy: false, text: r.text || "SAMM found no new links to make.", err: null, tick: x.tick + 1 }));
+              window.dispatchEvent(new CustomEvent("samm-model-changed")); window.dispatchEvent(new CustomEvent("samm-datasets-changed"));
+            } catch (e) { setWsLink((x) => ({ busy: false, text: "", err: e, tick: x.tick + 1 })); }
+          })();
+        }, [wizReady, wizClient]);
         // v72: the data dock works on the client this screen is on: Connections uses its client box, Datasets uses the client it was opened for (or the sidebar one)
         const dockClientNow = mode === "datasets" ? ((tab === "links" && dsClient) || acting || "") : (wizClient || "");
         useEffect(() => { dockClientStore.set(dockClientNow); }, [dockClientNow]);
@@ -6586,6 +6747,9 @@
               {mode === "connections" && wizReady && (
                 <div data-testid="tables-available" className="rounded-lg border border-green-700 bg-[#10241A] px-4 py-3 text-xs text-green-300">
                   ✓ {wizDs.length} table{wizDs.length === 1 ? " is" : "s are"} available in Datasets for {wizLabel || "this client"}. Next you link them, map their fields and add any calculated fields there.
+                  {wsLink.busy && <div data-testid="ws-link-busy" className="text-amber-300 mt-1">⏳ {wsLink.text}</div>}
+                  {!wsLink.busy && wsLink.text && <div data-testid="ws-link-result" className="mt-1">🔗 {wsLink.text}</div>}
+                  {!wsLink.busy && wsLink.err && <div data-testid="ws-link-err" className="text-amber-200 mt-1">The tables are in, but SAMM could not check the links just now. They are checked again in the Link step.</div>}
                 </div>
               )}
               {mode === "connections" && (phase === "tables" || (phase === "connect" && wizReady)) && (
@@ -7758,7 +7922,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v86</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v87</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
