@@ -5676,7 +5676,7 @@
       }
 
       // v63 step 1: which of the client's tables should be linked. Nothing is linked until Next.
-      function WizChoose({ rows, meta, chosen, onToggle, onAll, onNext, clientLabel }) {
+      function WizChoose({ rows, meta, chosen, onToggle, onAll, onNext, clientLabel, note }) {
         const all = rows.length;
         const groups = [["main", "Main tables"], ["lookup", "Lookup tables"], ["list", "Shared lists"]];
         const grp = (d) => { const g = (meta[d.ds] || {}).group; return g === "lookup" || g === "list" ? g : "main"; };
@@ -5684,7 +5684,8 @@
           <div data-testid="wiz-choose" className="space-y-4">
             <div className="rounded-xl border border-[#2D2D2D] p-4 space-y-3">
               <div className="text-sm font-semibold text-white">1. Choose the tables to link</div>
-              <p className="text-xs text-[#A0A0A0]">Tick the tables that belong together. Every one of {clientLabel || "this client"}'s tables starts ticked; untick any you do not want linked or mapped. Nothing is linked until you press Next.</p>
+              <p className="text-xs text-[#A0A0A0]">Tick the tables that belong together, or drag them into the staging area above: it is the same list, so a table ticked here appears there and the other way round. Nothing is linked until you press Next.</p>
+              {note && <div data-testid="choose-note" className="text-[11px] text-amber-200">{note}</div>}
               <div className="flex flex-wrap items-center gap-3 text-xs text-[#C0C0C0]">
                 <button type="button" data-testid="choose-all" onClick={() => onAll(true)} className="underline">Select all</button>
                 <button type="button" data-testid="choose-none" onClick={() => onAll(false)} className="underline">None</button>
@@ -5773,10 +5774,10 @@
 
       // v62: Datasets > Links & drill-down is the guided flow after the data is in Bronze: Link, Map & calculate, Move to reporting.
       // ===== v81: the tables built around the fact table. SAMM suggests the fact table (the one pointing at the most others); an engineer can choose another.
-      function DataModelPicture({ api, role, clientLabel }) {
+      function DataModelPicture({ api, role, clientLabel, staged, onStage, onModelSet }) {
         // v86: tables from source can be dragged into the picture. A tray lists every ingested table; a table dropped on empty space is added as a loose box;
         // dropped on a box it proposes a link (reviewed in a card in the middle of the page); dropped on the fact-table strip it can become the fact table.
-        const [stagedIds, setStagedIds] = useState([]); const [links, setLinks] = useState([]); const [auto, setAuto] = useState(null); const [tray, setTray] = useState(null); const [dragNow, setDragNow] = useState(false); const [over, setOver] = useState("");
+        const stagedIds = staged || []; const [links, setLinks] = useState([]); const [auto, setAuto] = useState(null); const [tray, setTray] = useState(null); const [dragNow, setDragNow] = useState(false); const [over, setOver] = useState("");
         const [card, setCard] = useState(null); const [factAsk, setFactAsk] = useState(null); const [full, setFull] = useState(false); const [dockH, setDockH] = useState(0);
         const [trayQ, setTrayQ] = useState(""); const [note, setNote] = useState(""); const [cw, setCw] = useState(0);
         const [open, setOpen] = useState(() => { try { return sessionStorage.getItem("samm-model-hidden") !== "1"; } catch (_) { return true; } });
@@ -5788,15 +5789,15 @@
         useEffect(() => { if (open) load(); }, [open]);
         useEffect(() => { const on = () => { if (open) load(); }; window.addEventListener("samm-model-changed", on); return () => window.removeEventListener("samm-model-changed", on); }, [open]);
         const choose = async (ds) => { setBusy(true); try { await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
-        const stageSave = useRef(null); useEffect(() => () => clearTimeout(stageSave.current), []);
-        const stage = (ids) => { setStagedIds(ids); clearTimeout(stageSave.current); stageSave.current = setTimeout(() => { Promise.resolve(api({ action: "model_stage_set", datasets: ids })).catch(() => { /* kept on screen even if it could not be saved */ }); }, 300); };
-        useEffect(() => { if (!open) return undefined; let on = true; Promise.resolve(api({ action: "model_stage_get" })).then((r) => { if (on && r && Array.isArray(r.datasets)) setStagedIds((cur) => (cur.length ? cur : r.datasets)); }).catch(() => { /* an older server remembers nothing */ }); return () => { on = false; }; }, [open]);
+        const stage = (ids) => { if (onStage) onStage(ids); };          // v89: the list lives in the Staging tab, so the tick list shares it
         const loadLinks = async () => { try { const r = await api({ action: "links_list" }); setLinks((r.links || []).filter((l) => l && (l.status === "approved" || l.status === "pending") && l.a && l.b)); } catch (_) { /* the lines stay as they were */ } };
         useEffect(() => { if (open) loadLinks(); }, [open, st]);
         const rowOf = (lv) => (st && st.dims ? st.dims.filter((d) => d.level === lv) : []);
         const widest = Math.max(1, rowOf(1).length, rowOf(2).length, rowOf(3).length, rowOf(4).length, rowOf(5).length, ((st && st.detail) || []).length);
         // v88: the staged tables are remembered for the client. A staged table that is part of the picture is drawn there; the rest are boxes of their own.
         const modelSet = new Set(st && st.fact ? [st.fact.dataset, ...(st.dims || []).map((d) => d.dataset), ...(st.detail || []).map((d) => d.dataset)] : []);
+        const modelKey = Array.from(modelSet).sort().join("|");
+        useEffect(() => { if (onModelSet) onModelSet(modelKey ? modelKey.split("|") : []); }, [modelKey]);
         const loose = stagedIds.filter((d) => !modelSet.has(d)).map((d) => ({ dataset: d, title: ((tray || []).find((x) => x.dataset === d) || {}).title || friendlyDs(d) }));
         const hasFact = !!(st && st.fact); const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const nLoose = loose.length;
         const W = Math.max(760, widest * 170 + 40, nLoose * 170 + 40), cy = hasFact ? 70 + 125 * deep : 0, baseH = hasFact ? cy + 175 : 0, H = hasFact ? baseH + (nLoose ? 100 : 0) : (nLoose >= 3 ? 360 : nLoose ? 200 : 170), cx = W / 2;
@@ -6304,9 +6305,26 @@
           return () => { live = false; };
         }, [tick]);
         const everyDs = (rows || []).map((d) => ({ ds: d.dataset, state: "done", view: d.view || "", jobId: null, title: d.title || "", kind: d.kind || "" }));
-        const chosen = sel === null ? everyDs.map((d) => d.ds) : everyDs.map((d) => d.ds).filter((x) => sel.includes(x));
+        // v89: ONE selection. The tables staged in the picture are the tables ticked in "Choose the tables to link". It is saved for the client, so both come back after a reload.
+        // A table that is drawn in the picture because it is linked to the fact table stays ticked too: the link is real, so it is not hidden.
+        const [staged, setStaged] = useState([]); const [modelIds, setModelIds] = useState([]); const [chooseNote, setChooseNote] = useState("");
+        const saveT = useRef(null); useEffect(() => () => clearTimeout(saveT.current), []);
+        const stage = (ids) => { setStaged(ids); clearTimeout(saveT.current); saveT.current = setTimeout(() => { Promise.resolve(api({ action: "model_stage_set", datasets: ids })).catch(() => { /* kept on screen even if it could not be saved */ }); }, 300); };
+        useEffect(() => { let on = true; Promise.resolve(api({ action: "model_stage_get" })).then((r) => { if (on && r && Array.isArray(r.datasets)) setStaged((cur) => (cur.length ? cur : r.datasets)); }).catch(() => { /* an older server remembers nothing */ }); return () => { on = false; }; }, []);
+        useEffect(() => { if (!chooseNote) return undefined; const t = setTimeout(() => setChooseNote(""), 7000); return () => clearTimeout(t); }, [chooseNote]);
+        const chosen = everyDs.map((d) => d.ds).filter((x) => staged.includes(x) || modelIds.includes(x));
         const ds = everyDs.filter((d) => chosen.includes(d.ds));
-        const toggle = (x) => onSel(chosen.includes(x) ? chosen.filter((y) => y !== x) : [...chosen, x]);
+        const pinned = (x) => modelIds.includes(x) && !staged.includes(x);
+        const toggle = (x) => {
+          if (chosen.includes(x)) {
+            if (pinned(x)) { setChooseNote("That table stays ticked: it is the fact table or is linked to it, so it is part of the picture. Reject its links, or choose another fact table, to take it out."); return; }
+            stage(staged.filter((y) => y !== x));
+          } else stage([...staged, x]);
+        };
+        const chooseAll = (on) => {
+          if (on) stage(everyDs.map((d) => d.ds));
+          else { stage([]); const keep = modelIds.filter((x) => everyDs.some((d) => d.ds === x)).length; if (keep) setChooseNote(keep + " table" + (keep === 1 ? " stays" : "s stay") + " ticked: part of the picture (the fact table or linked to it)."); }
+        };
         const publishAll = async () => {
           const tg = (await api({ action: "batch_targets", datasets: ds.filter((d) => d.view).map((d) => d.ds) })).targets || [];
           let ok = 0, bad = 0;
@@ -6323,7 +6341,7 @@
               </div>
               <OnboardStepper phase={phase} reached={reached} onGo={onGo} steps={DS_STEPS} order={DS_ORDER} prefix="dstep-" testid="ds-stepper" lead="Working on" clientLabel={clientLabel} />
             </div>
-            {rows !== null && everyDs.length > 0 && <DataModelPicture api={api} role={role} clientLabel={clientLabel} />}
+            {rows !== null && everyDs.length > 0 && <DataModelPicture api={api} role={role} clientLabel={clientLabel} staged={staged} onStage={stage} onModelSet={setModelIds} />}
             <ErrBox err={err} />
             {rows === null && <div data-testid="ds-loading" className="text-xs text-[#A0A0A0]">Loading this client's tables...</div>}
             {rows !== null && everyDs.length === 0 && (
@@ -6332,7 +6350,7 @@
                 <button type="button" data-testid="ds-to-connections" onClick={onConnections} className="border border-[#3D3D3D] hover:border-amber-500 text-white px-3 py-1.5 rounded-lg">Go to Connections</button>
               </div>
             )}
-            {rows !== null && everyDs.length > 0 && phase === "choose" && <WizChoose rows={everyDs} meta={meta} chosen={chosen} clientLabel={clientLabel} onToggle={toggle} onAll={(on) => onSel(on ? everyDs.map((d) => d.ds) : [])} onNext={() => onGo("link")} />}
+            {rows !== null && everyDs.length > 0 && phase === "choose" && <WizChoose rows={everyDs} meta={meta} chosen={chosen} clientLabel={clientLabel} onToggle={toggle} onAll={chooseAll} note={chooseNote} onNext={() => onGo("link")} />}
             {rows !== null && everyDs.length > 0 && phase === "link" && <WizLink api={api} role={role} datasets={chosen} need={everyDs} onBuilt={() => setTick((x) => x + 1)} onBack={() => onGo("choose")} backLabel="Back to the tables" onNext={() => onGo("review")} />}
             {rows !== null && everyDs.length > 0 && phase === "review" && <WizReview api={api} role={role} onBack={() => onGo("link")} onNext={() => onGo("map")} />}
             {rows !== null && everyDs.length > 0 && phase === "map" && <WizMap api={api} datasets={ds} onAsk={onAsk} onBuilt={() => { onChanged(); setTick((n) => n + 1); }} onBack={() => onGo("review")} onNext={() => onGo("ready")} nextLabel="Next: move to reporting" />}
@@ -7988,7 +8006,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v88</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v89</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
