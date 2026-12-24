@@ -3015,11 +3015,11 @@
       })();
       // v84: any table row can be dragged onto the data panel to open it beside the one already there. The drag carries only the dataset id and title.
       const SAMM_TABLE_MIME = "application/x-samm-table";
-      const tableDrag = (dataset, title) => ({
+      const tableDrag = (dataset, title, layer) => ({
         draggable: true,
         onDragStart: (e) => {
-          try { e.dataTransfer.setData(SAMM_TABLE_MIME, JSON.stringify({ dataset, title: title || "" })); e.dataTransfer.setData("text/plain", title || dataset); e.dataTransfer.effectAllowed = "copy"; } catch (_) { /* some browsers refuse custom types */ }
-          window.__sammDragTable = { dataset, title: title || "" }; window.dispatchEvent(new CustomEvent("samm-table-drag", { detail: true }));
+          try { e.dataTransfer.setData(SAMM_TABLE_MIME, JSON.stringify({ dataset, title: title || "", layer: layer || "" })); e.dataTransfer.setData("text/plain", title || dataset); e.dataTransfer.effectAllowed = "copy"; } catch (_) { /* some browsers refuse custom types */ }
+          window.__sammDragTable = { dataset, title: title || "", layer: layer || "" }; window.dispatchEvent(new CustomEvent("samm-table-drag", { detail: true }));
         },
         onDragEnd: () => { window.__sammDragTable = null; window.dispatchEvent(new CustomEvent("samm-table-drag", { detail: false })); },
       });
@@ -3077,13 +3077,14 @@
       // v71: the dock is always on once a client has chosen tables. A step that publishes its own table (a database table, a link, a mapping) takes over;
       // otherwise the dock shows the client's most recent table, with a picker to switch, on the Connections and Datasets screens.
       // v84: the second table in the data panel. It has its own Preview / Statistics and layer tabs, search and column picker, and reads exactly what the first one reads.
-      function ComparePane({ api, dataset, title, tables, canBronze, hl, onPick, onClose, onSwap }) {
+      function ComparePane({ api, dataset, title, tables, canBronze, hl, onPick, onClose, onSwap, startLayer }) {
         const staged = String(dataset).startsWith("silver_fact_");
         const layers = canBronze && !staged ? [["silver", "Silver · converted rows"], ["bronze", "Bronze · original file"], ["gold", "Gold · business view"]] : [["gold", "Gold · business view"]];
-        const [view, setView] = useState(layers[0][0]);
+        const first = () => (startLayer && layers.some(([id]) => id === startLayer) ? startLayer : layers[0][0]);
+        const [view, setView] = useState(first());
         const [sub, setSub] = useState("preview");
         const [last, setLast] = useState(null);
-        useEffect(() => { setView(layers[0][0]); setSub("preview"); setLast(null); }, [dataset]);
+        useEffect(() => { setView(first()); setSub("preview"); setLast(null); }, [dataset]);
         const v = layers.some(([id]) => id === view) ? view : layers[0][0];
         const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
         const bt = (on) => "px-2 py-1 rounded border text-[11px] " + (on ? "border-amber-500 text-amber-300 bg-[#241E10]" : "border-[#3D3D3D] text-[#A0A0A0] hover:text-white");
@@ -3173,7 +3174,11 @@
         const ctxRef = useRef(null); ctxRef.current = ctx;
         const cmpRef = useRef(null); cmpRef.current = cmp;
         useEffect(() => { setCmp(null); }, [client]);
-        useEffect(() => { window.__sammDockDataset = ctx && ctx.kind === "dataset" && !ctx.after ? ctx.dataset : ""; }, [ctx && ctx.dataset, ctx && ctx.kind, !!(ctx && ctx.after)]);
+        useEffect(() => { window.__sammDockDataset = ctx && ctx.kind === "dataset" ? ctx.dataset : ""; }, [ctx && ctx.dataset, ctx && ctx.kind]);
+        useEffect(() => {          // v85: the picture on the Links tab shows which tables sit next to the one in the panel
+          const main = ctx && ctx.kind === "dataset" ? ctx.dataset : ""; const beside = cmp && ctx && cmp.dataset !== main ? cmp.dataset : "";
+          window.__sammDockMain = main; window.__sammDockBeside = beside; window.dispatchEvent(new CustomEvent("samm-dock-state"));
+        }, [ctx && ctx.dataset, ctx && ctx.kind, cmp && cmp.dataset]);
         useEffect(() => { const on = () => setNarrow((window.innerWidth || 1200) < 900); window.addEventListener("resize", on); return () => window.removeEventListener("resize", on); }, []);
         useEffect(() => { const on = (e) => { setDragging(!!(e && e.detail)); if (!(e && e.detail)) setDropOn(false); }; window.addEventListener("samm-table-drag", on); return () => window.removeEventListener("samm-table-drag", on); }, []);
         const swapTables = () => { const c = ctxRef.current, m = cmpRef.current; if (!c || !m || !c.ambient) return; const cur = c.dataset; setAmbDs(m.dataset); setAmbClosed(""); setCmp({ dataset: cur }); };
@@ -3188,7 +3193,7 @@
           if (d.base && (!c || c.ambient) && (!c || c.dataset !== d.base)) { setAmbDs(d.base); setAmbClosed(""); }
           const main = d.base || (c && c.dataset) || "";
           if (main && main === d.dataset) return;          // a table next to itself says nothing
-          setCmp({ dataset: d.dataset });
+          setCmp({ dataset: d.dataset, layer: d.layer || "" });
         };
         useEffect(() => {
           const on = (e) => applyCompare(e && e.detail);
@@ -3196,7 +3201,7 @@
           try { const raw = enabled ? sessionStorage.getItem("samm-compare") : null; if (raw) { sessionStorage.removeItem("samm-compare"); applyCompare(JSON.parse(raw)); } } catch (_) { /* optional */ }
           return () => window.removeEventListener("samm-compare", on);
         }, [enabled]);
-        const cmpOn = !!(ctx && cmp && ctx.kind === "dataset" && !ctx.after && cmp.dataset !== ctx.dataset);
+        const cmpOn = !!(ctx && cmp && (ctx.kind === "dataset" || ctx.kind === "link") && cmp.dataset !== ctx.dataset);        // v85: also while a table is being mapped and while a link is reviewed
         useEffect(() => {
           if (!cmpOn || !ctx || !ctx.api) { setCmpLinks([]); return undefined; }
           let stop = false;
@@ -3259,12 +3264,12 @@
         const meta = last ? "# Rows: " + (last.total != null ? Number(last.total).toLocaleString() : (last.rows || []).length) + "  ·  # Columns: " + ((last.columns && last.columns.length) || Object.keys((last.rows || [])[0] || {}).length) : "";
         const hlFn = (res) => (view === "a" ? ctx.link.a.column : view === "b" ? ctx.link.b.column : view === "linked" && res ? [res.a_key, res.b_key] : null);
         const rowCls = (r) => (view === "after" && r.dq_flags ? "bg-red-900/20" : view === "linked" && r.link_status === "no match" ? "bg-red-900/20" : view === "linked" && r.link_status === "blank" ? "opacity-60" : "");
-        const linkBetween = cmpOn ? cmpLinks.find((l) => l && l.status === "approved" && l.a && l.b && ((l.a.dataset === ctx.dataset && l.b.dataset === cmp.dataset) || (l.b.dataset === ctx.dataset && l.a.dataset === cmp.dataset))) : null;
+        const linkBetween = cmpOn && ctx.kind === "dataset" ? cmpLinks.find((l) => l && l.status === "approved" && l.a && l.b && ((l.a.dataset === ctx.dataset && l.b.dataset === cmp.dataset) || (l.b.dataset === ctx.dataset && l.a.dataset === cmp.dataset))) : null;
         const mainHl = linkBetween ? (linkBetween.a.dataset === ctx.dataset ? linkBetween.a.column : linkBetween.b.column) : null;
         const cmpHl = linkBetween ? (linkBetween.a.dataset === cmp.dataset ? linkBetween.a.column : linkBetween.b.column) : null;
         const cmpTitle = cmpOn ? friendlyDs(cmp.dataset, (dsList.find((d) => d.dataset === cmp.dataset) || {}).title) : "";
-        const linkNote = cmpOn ? (linkBetween ? "Linked: " + ctx.title + "." + mainHl + " = " + cmpTitle + "." + cmpHl + " (approved link). The linked columns are highlighted in both tables." : "No approved link between these two tables, so no columns are highlighted.") : "";
-        const canCompare = ctx.kind === "dataset" && !ctx.after;
+        const linkNote = cmpOn && ctx.kind === "link" ? "Showing " + cmpTitle + " beside the link you are reviewing." : cmpOn ? (linkBetween ? "Linked: " + ctx.title + "." + mainHl + " = " + cmpTitle + "." + cmpHl + " (approved link). The linked columns are highlighted in both tables." : "No approved link between these two tables, so no columns are highlighted.") : "";
+        const canCompare = ctx.kind === "dataset" || ctx.kind === "link";
         const tableBits = (<>
               <span className="text-[#808080]">Table:</span>
               {ctx.ambient && dsList.length > 1
@@ -3280,7 +3285,7 @@
             let d = null;
             try { const raw = e.dataTransfer.getData(SAMM_TABLE_MIME); if (raw) d = JSON.parse(raw); } catch (_) { /* use the shared copy */ }
             d = d || window.__sammDragTable;
-            if (d && d.dataset) { e.preventDefault(); applyCompare({ dataset: d.dataset }); }
+            if (d && d.dataset) { e.preventDefault(); applyCompare({ dataset: d.dataset, layer: d.layer || "" }); }
             setDropOn(false); setDragging(false); window.__sammDragTable = null;
           },
         } : {};
@@ -3335,7 +3340,7 @@
               </div>
             )}
             </div>
-            {cmpOn && <ComparePane api={ctx.api} dataset={cmp.dataset} title={cmpTitle} tables={dsList} canBronze={canBronze} hl={cmpHl} onPick={(d) => setCmp({ dataset: d })} onClose={() => setCmp(null)} onSwap={ctx.ambient ? swapTables : null} />}
+            {cmpOn && <ComparePane api={ctx.api} dataset={cmp.dataset} title={cmpTitle} tables={dsList} canBronze={canBronze} hl={cmpHl} startLayer={cmp.layer} onPick={(d) => setCmp({ dataset: d })} onClose={() => setCmp(null)} onSwap={ctx.ambient ? swapTables : null} />}
             </div>
           </div>
         );
@@ -5499,6 +5504,17 @@
                   <span data-testid="map-table-count" className="text-[#808080]">Table {at + 1} of {n}</span>
                 </div>
               )}
+              {n > 1 && (
+                <div data-testid="map-chips" className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-[#808080]">See another table beside this one: drag it onto the data panel below, or press it.</span>
+                  {datasets.map((d, k) => {
+                    const here = k === at; const open = () => window.dispatchEvent(new CustomEvent("samm-compare", { detail: { dataset: d.ds } }));
+                    return <span key={d.ds} data-testid="map-chip" data-dataset={d.ds} role="button" tabIndex={0} aria-disabled={here} {...tableDrag(d.ds, name(d))} title={here ? "The table you are mapping now" : "Drag onto the data panel, or press to open it beside this table"}
+                      onClick={() => { if (!here) open(); }} onKeyDown={(e) => { if (e.key === "Enter" && !here) { e.preventDefault(); open(); } }}
+                      className={"px-2 py-0.5 rounded-full border select-none " + (here ? "border-amber-500 text-amber-300 bg-amber-500/10 cursor-default" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-500 cursor-grab")}>{name(d)}</span>;
+                  })}
+                </div>
+              )}
             </div>
             {n === 0 && <div className="text-xs text-amber-200">There are no tables to map yet. Go back and bring some in.</div>}
             {datasets.map((d, k) => seen.has(k) ? (
@@ -5613,18 +5629,132 @@
       // v62: Datasets > Links & drill-down is the guided flow after the data is in Bronze: Link, Map & calculate, Move to reporting.
       // ===== v81: the tables built around the fact table. SAMM suggests the fact table (the one pointing at the most others); an engineer can choose another.
       function DataModelPicture({ api, role, clientLabel }) {
-        const [open, setOpen] = useState(() => { try { return sessionStorage.getItem("samm-open-model") === "1"; } catch (_) { return false; } });
+        // v86: tables from source can be dragged into the picture. A tray lists every ingested table; a table dropped on empty space is added as a loose box;
+        // dropped on a box it proposes a link (reviewed in a card in the middle of the page); dropped on the fact-table strip it can become the fact table.
+        const [loose, setLoose] = useState([]); const [tray, setTray] = useState(null); const [dragNow, setDragNow] = useState(false); const [over, setOver] = useState("");
+        const [card, setCard] = useState(null); const [factAsk, setFactAsk] = useState(null); const [full, setFull] = useState(false); const [dockH, setDockH] = useState(0);
+        const [trayQ, setTrayQ] = useState(""); const [note, setNote] = useState(""); const [cw, setCw] = useState(0);
+        const [open, setOpen] = useState(() => { try { return sessionStorage.getItem("samm-model-hidden") !== "1"; } catch (_) { return true; } });
         const [st, setSt] = useState(null);
         const [err, setErr] = useState(null);
         const [busy, setBusy] = useState(false);
-        useEffect(() => { try { sessionStorage.removeItem("samm-open-model"); } catch (_) { /* optional */ } const on = () => setOpen(true); window.addEventListener("samm-open-model", on); return () => window.removeEventListener("samm-open-model", on); }, []);
+        useEffect(() => { try { sessionStorage.removeItem("samm-open-model"); } catch (_) { /* optional */ } const on = () => { try { sessionStorage.removeItem("samm-model-hidden"); } catch (_) { /* optional */ } setOpen(true); }; window.addEventListener("samm-open-model", on); return () => window.removeEventListener("samm-open-model", on); }, []);
         const load = async () => { try { setSt(await api({ action: "model_star" })); setErr(null); } catch (e) { setErr(e); } };
         useEffect(() => { if (open) load(); }, [open]);
         useEffect(() => { const on = () => { if (open) load(); }; window.addEventListener("samm-model-changed", on); return () => window.removeEventListener("samm-model-changed", on); }, [open]);
         const choose = async (ds) => { setBusy(true); try { await api({ action: "model_fact_set", dataset: ds }); await load(); } catch (e) { setErr(e); } finally { setBusy(false); } };
         const rowOf = (lv) => (st && st.dims ? st.dims.filter((d) => d.level === lv) : []);
         const widest = Math.max(1, rowOf(1).length, rowOf(2).length, rowOf(3).length, rowOf(4).length, rowOf(5).length, ((st && st.detail) || []).length);
-        const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const W = Math.max(760, widest * 170 + 40), cy = 70 + 125 * deep, H = cy + 175, cx = W / 2;
+        const hasFact = !!(st && st.fact); const deep = Math.max(1, ...((st && st.dims) || []).map((d) => d.level)); const nLoose = loose.length;
+        const W = Math.max(760, widest * 170 + 40, nLoose * 170 + 40), cy = hasFact ? 70 + 125 * deep : 0, baseH = hasFact ? cy + 175 : 0, H = hasFact ? baseH + (nLoose ? 100 : 0) : 170, cx = W / 2;
+        // v85: the boxes are real page elements (not SVG shapes) so they can be dragged onto the data panel. They sit over the lines in a box that scales with the page.
+        const wrapRef = useRef(null); const [sc, setSc] = useState(1);
+        useEffect(() => {
+          const el = wrapRef.current; if (!el) return undefined;
+          const fit = () => { const w = el.clientWidth; if (w > 0) { setCw(w); setSc(Math.min(w / W, full ? 1.5 : 1.1)); } };
+          fit(); let ro = null; if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(fit); ro.observe(el); }
+          window.addEventListener("resize", fit); return () => { if (ro) ro.disconnect(); window.removeEventListener("resize", fit); };
+        }, [W, open, !!st, full]);
+        const [dockMain, setDockMain] = useState(window.__sammDockMain || ""); const [dockBeside, setDockBeside] = useState(window.__sammDockBeside || "");
+        const [dockLinks, setDockLinks] = useState([]);
+        useEffect(() => { const on = () => { setDockMain(window.__sammDockMain || ""); setDockBeside(window.__sammDockBeside || ""); }; on(); window.addEventListener("samm-dock-state", on); return () => window.removeEventListener("samm-dock-state", on); }, []);
+        useEffect(() => { if (!open) return undefined; let on = true; api({ action: "links_list" }).then((r) => { if (on) setDockLinks((r.links || []).filter((l) => l.status === "approved")); }).catch(() => { if (on) setDockLinks([]); }); return () => { on = false; }; }, [open, st && st.fact && st.fact.dataset]);
+        const clickTimer = useRef(null); useEffect(() => () => clearTimeout(clickTimer.current), []);
+        const loadTray = async () => { try { const r = await api({ action: "datasets" }); setTray(r.datasets || []); } catch (_) { setTray([]); } };
+        useEffect(() => { if (open) loadTray(); }, [open]);
+        useEffect(() => { const on = () => { if (open) loadTray(); }; window.addEventListener("samm-datasets-changed", on); window.addEventListener("samm-model-changed", on); return () => { window.removeEventListener("samm-datasets-changed", on); window.removeEventListener("samm-model-changed", on); }; }, [open]);
+        useEffect(() => { const on = (e) => { setDragNow(!!e.detail); if (!e.detail) setOver(""); }; window.addEventListener("samm-table-drag", on); return () => window.removeEventListener("samm-table-drag", on); }, []);
+        useEffect(() => { if (!note) return undefined; const t = setTimeout(() => setNote(""), 6000); return () => clearTimeout(t); }, [note]);
+        useEffect(() => {          // a loose box leaves the list once the table is part of the picture
+          if (!st) return;
+          const have = new Set([st.fact && st.fact.dataset, ...(st.dims || []).map((d) => d.dataset), ...(st.detail || []).map((d) => d.dataset)].filter(Boolean));
+          setLoose((ls) => { const n = ls.filter((l) => !have.has(l.dataset)); return n.length === ls.length ? ls : n; });
+        }, [st]);
+        useEffect(() => {          // full screen leaves the data panel's strip free, so a box can still be dragged onto it
+          if (!full) return undefined;
+          const upd = () => { const e2 = document.querySelector("[data-testid=data-dock]"); setDockH(e2 ? Math.round(e2.getBoundingClientRect().height) : 0); };
+          upd(); const el = document.querySelector("[data-testid=data-dock]"); let ro = null; if (el && typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(upd); ro.observe(el); }
+          const k = (e) => { if (e.key === "Escape") setFull(false); };
+          window.addEventListener("resize", upd); window.addEventListener("keydown", k); window.addEventListener("samm-dock-state", upd);
+          return () => { if (ro) ro.disconnect(); window.removeEventListener("resize", upd); window.removeEventListener("keydown", k); window.removeEventListener("samm-dock-state", upd); };
+        }, [full]);
+        const linkTo = (ds) => (dockMain ? dockLinks.find((l) => l.a && l.b && ((l.a.dataset === dockMain && l.b.dataset === ds) || (l.b.dataset === dockMain && l.a.dataset === ds))) : null);
+        const statusOf = (n) => {
+          if (!dockMain) return null;
+          if (n.dataset === dockMain) return { k: "main", t: "open in the panel" };
+          if (n.dataset === dockBeside) return { k: "beside", t: "open beside it" };
+          const l = linkTo(n.dataset);
+          return l ? { k: "linked", t: "linked: " + (l.a.dataset === dockMain ? l.a.column + " = " + l.b.column : l.b.column + " = " + l.a.column) } : { k: "none", t: "no approved link to it" };
+        };
+        const openMain = (n) => { clearTimeout(clickTimer.current); clickTimer.current = setTimeout(() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: n.dataset, layer: "gold" } })), 220); };
+        const openBeside = (n) => { clearTimeout(clickTimer.current); window.dispatchEvent(new CustomEvent("samm-compare", { detail: { dataset: n.dataset, layer: "gold" } })); };
+        const toggleOpen = () => { const n = !open; setOpen(n); try { sessionStorage.setItem("samm-model-hidden", n ? "0" : "1"); } catch (_) { /* optional */ } if (!n) setFull(false); };
+        const canDrop = !!(st && st.can_change);
+        const hasTable = (e) => !!((e.dataTransfer && Array.from(e.dataTransfer.types || []).includes(SAMM_TABLE_MIME)) || window.__sammDragTable);
+        const tableOf = (e) => { let d = null; try { const raw = e.dataTransfer.getData(SAMM_TABLE_MIME); if (raw) d = JSON.parse(raw); } catch (_) { /* use the shared copy */ } d = d || window.__sammDragTable; return d && d.dataset ? d : null; };
+        const titleOf = (ds, fb) => { const t = (tray || []).find((x) => x.dataset === ds); return (t && t.title) || fb || friendlyDs(ds); };
+        const inPicture = (ds) => !!(st && ((st.fact && st.fact.dataset === ds) || (st.dims || []).some((d) => d.dataset === ds) || (st.detail || []).some((d) => d.dataset === ds)));
+        const ensureGold = async (list, say) => {          // a table with no Gold view gets one first, the same automatic build as the Link step
+          const r = await api({ action: "datasets" }); const miss = list.filter((x) => { const d = (r.datasets || []).find((y) => y.dataset === x.dataset); return d && !d.view; });
+          for (const m of miss) { say("Creating the Gold view for " + m.title + "..."); await api({ action: "build_view", dataset: m.dataset, mapping: {} }); }
+          if (miss.length) window.dispatchEvent(new CustomEvent("samm-datasets-changed"));
+        };
+        const pairOf = (l, x, y) => l.a && l.b && ((l.a.dataset === x && l.b.dataset === y) || (l.a.dataset === y && l.b.dataset === x));
+        const proposeLink = async (a, b) => {
+          const say = (m) => setCard((c) => (c && c.phase === "working" ? { ...c, msg: m } : c));
+          setCard({ a, b, phase: "working", msg: "Looking for matching columns..." });
+          try {
+            const ll = await api({ action: "links_list" }); const have = (ll.links || []).find((l) => l.status === "approved" && pairOf(l, a.dataset, b.dataset));
+            if (have) { setCard({ a, b, phase: "already", link: have }); return; }
+            await ensureGold([a, b], say);
+            const r = await api({ action: "links_suggest", pair: [a.dataset, b.dataset] });
+            const cands = (r.candidates || []).filter((c) => pairOf(c, a.dataset, b.dataset)).slice(0, 4);
+            const out = [];
+            for (let i = 0; i < cands.length; i++) { say("Checking " + (i + 1) + " of " + cands.length + "..."); try { const x = await api({ action: "links_check", a: cands[i].a, b: cands[i].b }); out.push(x.link); } catch (_) { /* a pair that cannot be checked is left out */ } }
+            out.sort((p, q) => ((q.stats && q.stats.usable ? 1 : 0) - (p.stats && p.stats.usable ? 1 : 0)) || (((q.stats || {}).match || 0) - ((p.stats || {}).match || 0)));
+            setCard(out.length ? { a, b, phase: "ready", options: out, pick: 0 } : { a, b, phase: "none" });
+          } catch (e) { setCard({ a, b, phase: "error", err: e }); }
+        };
+        const decideLink = async (decision) => {
+          const c = card; if (!c || !c.options || !c.options[c.pick]) return;
+          setCard({ ...c, busy: true });
+          try {
+            await api({ action: "links_decide", id: c.options[c.pick].id, decision });
+            if (decision === "approve") {
+              const s2 = await api({ action: "model_star" }); setSt(s2);
+              const ids = [s2.fact, ...(s2.dims || []), ...(s2.detail || [])].filter(Boolean).map((x) => x.dataset);
+              const shown = ids.includes(c.a.dataset) && ids.includes(c.b.dataset);
+              setCard({ ...c, busy: false, phase: "done", text: shown ? c.a.title + " is now linked to " + c.b.title + " and appears in the picture." : "Linked. These two stay out of the picture until one of them is linked to the fact table" + (s2.fact ? " (" + s2.fact.title + ")" : "") + "." });
+              window.dispatchEvent(new CustomEvent("samm-model-changed"));
+            } else setCard({ ...c, busy: false, phase: "done", text: "Marked as not linked. SAMM will not suggest this pair again." });
+          } catch (e) { setCard({ ...c, busy: false, err: e }); }
+        };
+        const makeFact = async () => {
+          const f = factAsk; if (!f) return; setFactAsk({ ...f, busy: true, err: null });
+          try { await ensureGold([f], () => {}); await api({ action: "model_fact_set", dataset: f.dataset }); await load(); window.dispatchEvent(new CustomEvent("samm-model-changed")); setNote(f.title + " is now the fact table."); setFactAsk(null); }
+          catch (e) { setFactAsk({ ...f, busy: false, err: e }); }
+        };
+        const dropOnNode = (e, n) => {
+          e.preventDefault(); e.stopPropagation(); setOver(""); const d = tableOf(e); window.__sammDragTable = null;
+          if (!d || !canDrop || d.dataset === n.dataset) return;
+          proposeLink({ dataset: d.dataset, title: titleOf(d.dataset, d.title) }, { dataset: n.dataset, title: n.title });
+        };
+        const dropOnCanvas = (e) => {
+          e.preventDefault(); setOver(""); const d = tableOf(e); window.__sammDragTable = null; if (!d || !canDrop) return;
+          const t = titleOf(d.dataset, d.title);
+          if (inPicture(d.dataset) || loose.some((l) => l.dataset === d.dataset)) { setNote(t + " is already in the picture."); return; }
+          setLoose([...loose, { dataset: d.dataset, title: t }]); setNote(t + " added. Drop it onto a table to link them.");
+        };
+        const dropOnFact = (e) => {
+          e.preventDefault(); e.stopPropagation(); setOver(""); const d = tableOf(e); window.__sammDragTable = null; if (!d || !canDrop) return;
+          if (st && st.fact && st.fact.dataset === d.dataset) { setNote(titleOf(d.dataset, d.title) + " is already the fact table."); return; }
+          setFactAsk({ dataset: d.dataset, title: titleOf(d.dataset, d.title) });
+        };
+        const overProps = (id, onDrop, skipSame) => ({
+          onDragOver: (e) => { if (!canDrop || !hasTable(e)) return; const d = window.__sammDragTable; if (skipSame && d && d.dataset === skipSame) return; e.preventDefault(); e.stopPropagation(); try { e.dataTransfer.dropEffect = "copy"; } catch (_) { /* fine */ } if (over !== id) setOver(id); },
+          onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget) && over === id) setOver(""); },
+          onDrop,
+        });
         const nodes = [], edges = [];
         if (st && st.fact) {
           // rows, like a tree seen from below: the fact table at the bottom-centre, the tables it points to above it, theirs above those;
@@ -5641,19 +5771,22 @@
           st.dims.forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "dim" }));
           (st.detail || []).forEach((d) => nodes.push({ ...d, ...pos[d.dataset], kind: "detail" }));
         }
+        loose.forEach((l, i) => nodes.push({ dataset: l.dataset, title: l.title, columns: null, x: (W * (i + 1)) / (loose.length + 1), y: hasFact ? baseH + 40 : 85, kind: "loose" }));
         const byId = {}; nodes.forEach((n) => { byId[n.dataset] = n; });
         const trunc = (t) => (String(t).length > 22 ? String(t).slice(0, 21) + "…" : String(t));
         return (
-          <div data-testid="model-box" className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-5 space-y-3">
+          <div data-testid="model-box" data-full={full ? "yes" : "no"} className="bg-[#222222] border border-[#2D2D2D] rounded-xl p-5 space-y-3" style={full ? { position: "fixed", left: 0, right: 0, top: 0, bottom: dockH, zIndex: 40, overflow: "auto", borderRadius: 0 } : undefined}>
             <div className="flex items-center gap-3">
-              <div><h3 className="text-sm font-bold text-white">Data model: tables built around the fact table</h3><p className="text-[11px] text-[#808080] mt-1">The fact table holds the events; the tables around it describe them. Built from the links you approved.</p></div>
-              <button type="button" data-testid="model-toggle" aria-expanded={open} onClick={() => setOpen(!open)} className="ml-auto border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg">{open ? "Hide the picture" : "Show the picture"}</button>
+              <div><h3 className="text-sm font-bold text-white">Data model: tables built around the fact table</h3><p className="text-[11px] text-[#808080] mt-1">The fact table holds the events; the tables around it describe them. Built from the links you approved. Drag tables in from the list to add them or to link them.</p></div>
+              {open && <button type="button" data-testid="model-full" onClick={() => setFull(!full)} className="ml-auto border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg">{full ? "Close full screen" : "Full screen"}</button>}
+              <button type="button" data-testid="model-toggle" aria-expanded={open} onClick={toggleOpen} className={(open ? "" : "ml-auto ") + "border border-[#3D3D3D] hover:border-amber-500 text-white text-xs px-3 py-1.5 rounded-lg"}>{open ? "Hide the picture" : "Show the picture"}</button>
             </div>
             {open && <ErrBox err={err} />}
             {open && !st && !err && <div className="text-xs text-[#A0A0A0]">Loading...</div>}
-            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Approve links in the <b>Link the tables</b> and <b>Review the links</b> steps above, or build a fact table in the <b>Staging</b> tab, and the picture appears here.</div>}
-            {open && st && st.fact && (
+            {open && st && !st.fact && <div data-testid="model-empty" className="rounded-lg border border-amber-800 bg-[#241E10] p-3 text-xs text-amber-200">{st.reason || "No fact table yet."} Approve links in the <b>Link the tables</b> and <b>Review the links</b> steps above, or build a fact table in the <b>Staging</b> tab, and the picture appears here. Or drag a table from the list into the picture, then onto the fact-table strip, to start.</div>}
+            {open && st && (
               <div className="space-y-2">
+                {st.fact && (<>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span data-testid="model-fact-line" className="text-[#D0D0D0]">Fact table: <b className="text-amber-300">{st.fact.title}</b> {st.suggested ? <span className="text-[#808080]">(SAMM's suggestion: it points to the most other tables)</span> : st.staged ? <span data-testid="model-fact-built" className="text-[#808080]">(built in Staging from {((st.facts || []).find((f) => f.dataset === st.fact.dataset) || {}).base_title || "its base"})</span> : <span className="text-[#808080]">(your choice)</span>}</span>
                   {st.can_change && (
@@ -5672,20 +5805,117 @@
                     {st.facts.map((f) => <button type="button" key={f.dataset} data-testid={"model-switch-" + f.dataset} disabled={busy || !st.can_change} onClick={() => choose(f.dataset)} className={"px-2.5 py-1 rounded-full border " + (st.saved_fact === f.dataset ? "border-amber-500 text-amber-300 bg-amber-500/10" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600")}>{f.title} (built in Staging)</button>)}
                   </div>
                 )}
-                <svg data-testid="model-svg" viewBox={"0 0 " + W + " " + H} className="w-full rounded-lg bg-[#161616] border border-[#2D2D2D]" role="img" aria-label={"Tables built around " + st.fact.title}>
-                  {edges.map((e, i) => { const a = byId[e.from], b = byId[e.to]; if (!a || !b) return null; return (
-                    <g key={"e" + i} data-testid="model-edge"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#8a6a1f" strokeWidth="1.5" strokeDasharray={e.dashed ? "5 4" : undefined} />
-                      <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 4} textAnchor="middle" fontSize="10" fill="#B0B0B0" style={{ paintOrder: "stroke", stroke: "#161616", strokeWidth: 3 }}>{e.label}</text></g>); })}
-                  {nodes.map((n) => (
-                    <g key={n.dataset} data-testid={"model-node-" + n.kind} data-dataset={n.dataset} style={{ cursor: "pointer" }} onClick={() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: n.dataset, layer: "gold" } }))}>
-                      <rect x={n.x - (n.kind === "fact" ? 85 : 72)} y={n.y - (n.kind === "fact" ? 30 : 22)} width={n.kind === "fact" ? 170 : 144} height={n.kind === "fact" ? 60 : 44} rx="10" fill={n.kind === "fact" ? "#3a2c0c" : "#1f2430"} stroke={n.kind === "fact" ? "#f59e0b" : "#3D3D3D"} strokeWidth={n.kind === "fact" ? 2 : 1} strokeDasharray={n.kind === "detail" ? "5 4" : undefined} />
-                      <text x={n.x} y={n.y - 2} textAnchor="middle" fontSize={n.kind === "fact" ? 13 : 11} fontWeight="700" fill="#fff">{trunc(n.title)}</text>
-                      <text x={n.x} y={n.y + 13} textAnchor="middle" fontSize="9" fill="#A0A0A0">{n.kind === "fact" ? (st.staged ? "fact table · built in Staging" : "fact table") : n.kind === "detail" ? "more detail" : (n.level > 1 && byId[n.via] ? "describes " + trunc(byId[n.via].title) : "describes the fact")}{n.columns ? " · " + n.columns + " columns" : ""}</text>
-                    </g>
-                  ))}
-                </svg>
-                <div className="text-[10px] text-[#808080]">Solid lines: tables the fact table points to. Dashed: more detailed tables that point into it. Click a table to open it in the data bar.</div>
-                {st.unlinked.length > 0 && <div data-testid="model-unlinked" className="text-[11px] text-amber-200">Not linked to the fact table yet: {st.unlinked.map((u) => u.title).join(", ")}.</div>}
+                </>)}
+                {note && <div data-testid="model-note" className="text-[11px] text-[#8ef4b2]">{note}</div>}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}>
+                  <div data-testid="model-tray" style={{ flex: "0 0 230px", maxWidth: "100%" }} className="rounded-lg bg-[#161616] border border-[#2D2D2D] p-2 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-white">Tables from source{tray ? " (" + tray.length + ")" : ""}</div>
+                    <div className="text-[10px] text-[#808080]">Drag a table into the picture.</div>
+                    {tray && tray.length > 8 && <input data-testid="tray-search" value={trayQ} onChange={(e) => setTrayQ(e.target.value)} placeholder="Search tables" className="w-full bg-[#2D2D2D] border border-[#3D3D3D] rounded px-2 py-1 text-[11px] text-white" />}
+                    <div data-testid="tray-list" style={{ maxHeight: full ? "calc(100vh - 300px)" : Math.max(240, Math.round(H * sc)), overflowY: "auto" }} className="space-y-1">
+                      {tray === null && <div className="text-[11px] text-[#A0A0A0]">Loading...</div>}
+                      {tray && tray.length === 0 && <div data-testid="tray-empty" className="text-[11px] text-[#A0A0A0]">No tables yet. Upload or connect a source first.</div>}
+                      {(tray || []).filter((d) => !trayQ || (String(d.title || "") + " " + d.dataset).toLowerCase().includes(trayQ.toLowerCase())).map((d) => {
+                        const nm = d.title || friendlyDs(d.dataset);
+                        const stt = st.fact && st.fact.dataset === d.dataset ? { k: "fact", t: "fact table", c: "#fbbf24" } : inPicture(d.dataset) ? { k: "model", t: "in the picture", c: "#8ef4b2" } : loose.some((l) => l.dataset === d.dataset) ? { k: "loose", t: "added, not linked yet", c: "#fbbf24" } : !d.view ? { k: "nogold", t: "no Gold view yet (made when you link it)", c: "#808080" } : { k: "out", t: "not in the picture", c: "#A0A0A0" };
+                        return (
+                          <div key={d.dataset} data-testid="tray-row" data-dataset={d.dataset} data-state={stt.k} role="button" tabIndex={0} {...tableDrag(d.dataset, nm, d.view ? "gold" : "silver")}
+                            title="Drag it into the picture, onto a table to link them, or onto the data panel to see it. Click to open it in the panel."
+                            onClick={() => window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: d.dataset, layer: d.view ? "gold" : "silver" } }))}
+                            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); window.dispatchEvent(new CustomEvent("samm-show-table", { detail: { dataset: d.dataset, layer: d.view ? "gold" : "silver" } })); } }}
+                            style={{ border: "1px solid #3D3D3D", borderRadius: 8, padding: "5px 8px", background: "#1f2430", cursor: "grab", userSelect: "none" }}>
+                            <div style={{ fontSize: 12, fontWeight: 600, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nm}</div>
+                            <div data-testid="tray-state" style={{ fontSize: 10, color: stt.c, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{stt.t}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div style={{ flex: "1 1 480px", minWidth: 0 }}>
+                    <div ref={wrapRef} data-testid="model-wrap" data-over={over === "canvas" ? "yes" : "no"} {...overProps("canvas", dropOnCanvas)} className="w-full rounded-lg bg-[#161616]" style={{ position: "relative", overflow: "hidden", height: Math.round(H * sc), border: "1px solid " + (over === "canvas" ? "#38bdf8" : "#2D2D2D") }}>
+                      {!st.fact && loose.length === 0 && <div data-testid="model-canvas-hint" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#808080", fontSize: 12, pointerEvents: "none" }}>Drag a table here to add it to the picture.</div>}
+                      {dragNow && canDrop && over === "canvas" && <div data-testid="model-drop-hint" style={{ position: "absolute", left: 8, top: 6, zIndex: 5, fontSize: 11, color: "#7dd3fc", pointerEvents: "none" }}>Drop to add it to the picture</div>}
+                      <div style={{ position: "absolute", left: Math.max(0, (cw - W * sc) / 2), top: 0, width: W, height: H, transform: "scale(" + sc + ")", transformOrigin: "0 0" }}>
+                        <svg data-testid="model-svg" width={W} height={H} viewBox={"0 0 " + W + " " + H} style={{ position: "absolute", left: 0, top: 0 }} role="img" aria-label={st.fact ? "Tables built around " + st.fact.title : "Data model"}>
+                          {edges.map((e, i) => { const a = byId[e.from], b = byId[e.to]; if (!a || !b) return null; return (
+                            <g key={"e" + i} data-testid="model-edge"><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#8a6a1f" strokeWidth="1.5" strokeDasharray={e.dashed ? "5 4" : undefined} />
+                              <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 4} textAnchor="middle" fontSize="10" fill="#B0B0B0" style={{ paintOrder: "stroke", stroke: "#161616", strokeWidth: 3 }}>{e.label}</text></g>); })}
+                        </svg>
+                        {nodes.map((n) => {
+                          const fact = n.kind === "fact"; const isLoose = n.kind === "loose"; const w = fact ? 170 : 144, h = fact ? 66 : 52; const stt = statusOf(n); const target = over === n.dataset;
+                          const ring = target ? "#38bdf8" : stt && stt.k === "main" ? "#f59e0b" : stt && stt.k === "beside" ? "#60a5fa" : stt && stt.k === "linked" ? "#8ef4b2" : fact ? "#f59e0b" : isLoose ? "#b45309" : "#3D3D3D";
+                          const sub = isLoose ? "added · not linked yet" : fact ? (st.staged ? "fact table · built in Staging" : "fact table") : n.kind === "detail" ? "more detail" : (n.level > 1 && byId[n.via] ? "describes " + trunc(byId[n.via].title) : "describes the fact");
+                          return (
+                            <div key={n.dataset} data-testid={"model-node-" + n.kind} data-dataset={n.dataset} data-link-status={stt ? stt.k : ""} data-drop-target={target ? "yes" : "no"} role="button" tabIndex={0} {...tableDrag(n.dataset, n.title, "gold")} {...overProps(n.dataset, (e) => dropOnNode(e, n), n.dataset)}
+                              title="Click to open it in the data panel. Double-click it, or drag it onto the panel, to open it beside the table already there. Drop another table on it to link the two."
+                              onClick={() => openMain(n)} onDoubleClick={() => openBeside(n)}
+                              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (e.shiftKey) openBeside(n); else openMain(n); } }}
+                              style={{ position: "absolute", left: n.x - w / 2, top: n.y - h / 2, width: w, height: h, borderRadius: 10, border: (fact || target || (stt && stt.k !== "none") ? 2 : 1) + "px " + (n.kind === "detail" || isLoose ? "dashed " : "solid ") + ring, background: target ? "#10303f" : fact ? "#3a2c0c" : "#1f2430", cursor: "grab", textAlign: "center", padding: "5px 6px", overflow: "hidden", userSelect: "none" }}>
+                              <div style={{ fontSize: fact ? 13 : 11, fontWeight: 700, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", pointerEvents: "none" }}>{trunc(n.title)}</div>
+                              <div style={{ fontSize: 9, color: target ? "#7dd3fc" : "#A0A0A0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", pointerEvents: "none" }}>{target ? "Drop to link" : sub}{!target && n.columns ? " · " + n.columns + " columns" : ""}</div>
+                              {stt && <div data-testid="model-node-status" style={{ visibility: target ? "hidden" : "visible", pointerEvents: "none", fontSize: 9, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: stt.k === "linked" ? "#8ef4b2" : stt.k === "beside" ? "#93c5fd" : stt.k === "main" ? "#fbbf24" : "#808080" }}>{stt.t}</div>}
+                              {isLoose && <button type="button" data-testid="model-loose-remove" title="Take it out of the picture (nothing is deleted)" onClick={(e) => { e.stopPropagation(); setLoose(loose.filter((l) => l.dataset !== n.dataset)); }} style={{ position: "absolute", top: 1, right: 4, color: "#A0A0A0", fontSize: 13, lineHeight: 1, background: "transparent", border: "none", cursor: "pointer" }}>×</button>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {canDrop && <div data-testid="model-fact-drop" data-over={over === "fact" ? "yes" : "no"} {...overProps("fact", dropOnFact)} style={{ marginTop: 8, border: "1px dashed " + (over === "fact" ? "#fbbf24" : "#4a4a4a"), borderRadius: 8, padding: "6px 10px", fontSize: 11, color: over === "fact" ? "#fde68a" : "#A0A0A0", background: over === "fact" ? "rgba(245,158,11,.12)" : "transparent" }}>
+                      {over === "fact" && window.__sammDragTable ? "Drop to make " + titleOf(window.__sammDragTable.dataset, window.__sammDragTable.title) + " the fact table" : "Fact table: drag a table here to make it the fact table."}
+                    </div>}
+                  </div>
+                </div>
+                <div className="text-[10px] text-[#808080]">Solid lines: tables the fact table points to. Dashed: more detailed tables that point into it. Click a table to open it in the data panel. <b>Drop another table on a box to link the two.</b> <b>Drag a table onto the panel</b>, or double-click it, to see it beside the table already there. {dockMain ? "Green outline: has an approved link to the table in the panel." : "Open a table in the panel and the tables linked to it light up here."}</div>
+                {st.fact && st.unlinked.length > 0 && <div data-testid="model-unlinked" className="text-[11px] text-amber-200">Not linked to the fact table yet: {st.unlinked.map((u) => u.title).join(", ")}.</div>}
+              </div>
+            )}
+            {card && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ position: "fixed", left: 0, top: 0, right: 0, bottom: 0, zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(5,10,25,.6)" }} data-testid="drop-link-modal">
+                <div className="w-full max-w-lg rounded-xl border border-[#3D3D3D] bg-[#1B1B1B] p-5 space-y-3" style={{ width: "100%", maxWidth: 520, maxHeight: "85vh", overflow: "auto" }}>
+                  <h3 data-testid="drop-link-title" className="text-sm font-bold text-white">{card.phase === "already" ? "Already linked" : card.phase === "done" ? "Done" : "Link " + card.a.title + " and " + card.b.title + "?"}</h3>
+                  {card.phase === "working" && <div data-testid="drop-link-working" className="text-xs text-[#A0A0A0]">{card.msg}</div>}
+                  {card.phase === "error" && <ErrBox err={card.err} />}
+                  {card.phase === "already" && <div data-testid="drop-link-already" className="text-xs text-[#D0D0D0]">{card.a.title} and {card.b.title} are already linked: {card.link.a.column} = {card.link.b.column}.</div>}
+                  {card.phase === "none" && <div data-testid="drop-link-none" className="text-xs text-amber-200">SAMM found no columns that {card.a.title} and {card.b.title} share, so it cannot suggest a link. Check the column names in Mapping, or link each of them to a third table that both share.</div>}
+                  {card.phase === "done" && <div data-testid="drop-link-done" className="text-xs text-[#8ef4b2]">{card.text}</div>}
+                  {card.phase === "ready" && (() => {
+                    const sel = card.options[card.pick]; const side = (x) => (x.dataset === card.a.dataset ? card.a.title : card.b.title) + "." + x.column;
+                    return (<>
+                      <div className="text-[11px] text-[#A0A0A0]">SAMM compared the real values in both tables. Nothing is linked until you approve.</div>
+                      <div className="space-y-1.5">
+                        {card.options.map((o, i) => (
+                          <button type="button" key={o.id} data-testid="drop-link-option" aria-pressed={i === card.pick} disabled={card.busy} onClick={() => setCard({ ...card, pick: i })} className={"w-full text-left rounded-lg border px-3 py-2 text-xs " + (i === card.pick ? "border-amber-500 bg-amber-500/10 text-white" : "border-[#3D3D3D] text-[#C0C0C0] hover:border-amber-600")}>
+                            {side(o.a)} = {side(o.b)} <span className="text-[#808080]">· {Math.round(((o.stats || {}).match || 0) * 100)}% match{(o.stats || {}).relation ? " · " + o.stats.relation : ""}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <LinkStats link={sel} />
+                      {!(sel.stats && sel.stats.usable) && <div data-testid="drop-link-unusable" className="text-[11px] text-red-300">This link cannot be approved: no values match, or both sides repeat values so joining would multiply rows.</div>}
+                      {card.err && <ErrBox err={card.err} />}
+                    </>);
+                  })()}
+                  <div className="flex flex-wrap gap-2 justify-end pt-1">
+                    {card.phase === "ready" && <>
+                      <button type="button" data-testid="drop-link-later" disabled={card.busy} onClick={() => setCard(null)} className="border border-[#3D3D3D] text-[#b8c2d6] hover:text-white text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">Not now</button>
+                      <button type="button" data-testid="drop-link-reject" disabled={card.busy} onClick={() => decideLink("reject")} className="border border-red-800 text-red-300 text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">These do not link</button>
+                      <button type="button" data-testid="drop-link-approve" disabled={card.busy || !(card.options[card.pick].stats && card.options[card.pick].stats.usable)} onClick={() => decideLink("approve")} className="border border-[#8ef4b2] text-[#8ef4b2] text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">{card.busy ? "Saving..." : "Approve link"}</button>
+                    </>}
+                    {card.phase !== "ready" && card.phase !== "working" && <button type="button" data-testid="drop-link-close" onClick={() => setCard(null)} className="border border-[#3D3D3D] text-white text-xs px-3 py-1.5 rounded-lg">Close</button>}
+                  </div>
+                </div>
+              </div>
+            )}
+            {factAsk && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ position: "fixed", left: 0, top: 0, right: 0, bottom: 0, zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(5,10,25,.6)" }} data-testid="drop-fact-modal">
+                <div className="w-full max-w-md rounded-xl border border-[#3D3D3D] bg-[#1B1B1B] p-5 space-y-3" style={{ width: "100%", maxWidth: 448 }}>
+                  <h3 className="text-sm font-bold text-white">Make {factAsk.title} the fact table?</h3>
+                  <div className="text-xs text-[#C0C0C0]">The picture is rebuilt around it. Your links and your data do not change, and you can switch back with <b>Change it</b>.</div>
+                  {factAsk.err && <ErrBox err={factAsk.err} />}
+                  <div className="flex gap-2 justify-end">
+                    <button type="button" data-testid="drop-fact-no" disabled={factAsk.busy} onClick={() => setFactAsk(null)} className="border border-[#3D3D3D] text-[#b8c2d6] hover:text-white text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">Cancel</button>
+                    <button type="button" data-testid="drop-fact-yes" disabled={factAsk.busy} onClick={makeFact} className="border border-amber-500 text-amber-300 text-xs px-3 py-1.5 rounded-lg disabled:opacity-50">{factAsk.busy ? "Working..." : "Make it the fact table"}</button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -7528,7 +7758,7 @@
                   <div className="text-xs font-mono space-y-1">
                     <div data-testid="who-role" className="text-white">{ROLE_LABELS[identity.role] || identity.role}</div>
                     <div className="side-muted truncate" title={identity.email}>{identity.email}</div>
-                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v84</div>
+                    <div data-testid="who-version" className="side-muted opacity-80">Server {identity.version || "older than v35 - redeploy the backend"} · Screen v86</div>
                     <div className="flex gap-3 mt-2">
                       {identity.can_change_password !== false && <button data-testid="change-password-open" onClick={() => setShowPw(true)} className="side-muted hover-w underline">Change password</button>}
                       <button onClick={onSignOut} className="side-muted hover-w underline">Sign out</button>
